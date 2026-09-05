@@ -5,13 +5,13 @@
 ## 工作边界
 
 - 当前工程：Ez_QPSK on AX7020 / Zynq-7020。
-- 当前分支：`Part2`。除非用户明确要求，不要切换、合并、rebase、reset 或修改 `main`。
+- 当前分支：`master`。除非用户明确要求，不要切换、合并、rebase、reset 或修改 `main`。
 - 默认不重画 BD；当前阶段优先保持 PS/BD/DMA 主结构稳定。
 - 当前阶段不把重点放在 PS 侧软件或 DMA 改造上；PL 侧 RX online demod 是并联 debug/验证支路。
 - 生成物默认不入库，除非用户明确要求发布产物。源码、约束、脚本和文档优先。
 - 提交前必须重新确认：
   - `git status --short --branch`
-  - 分支仍为 `Part2`
+  - 分支仍为 `master`
   - 没有把 Vivado/Vitis 生成目录、bitstream、XSA、ILA CSV 等误加进 Git。
 
 ## 当前工程状态

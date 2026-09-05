@@ -11,6 +11,10 @@
 *.xsa
 artifacts/
 
+# ---- Reproducible RX DSP build outputs ----
+IP/coeff/
+IP/generated/
+
 # ---- Tools temp data ----
 Tool/data
 Tool/python/__pycache__/
