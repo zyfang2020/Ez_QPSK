@@ -1,0 +1,304 @@
+// -----------------------------------------------------------------------------
+// Gardner timing recovery for a nominal 5-SPS complex input stream.
+// A Q16.16 sample-time NCO schedules a shared Farrow interpolator at 2 SPS.
+// -----------------------------------------------------------------------------
+module rx_timing_gardner (
+    input  wire                    clk,
+    input  wire                    rst_n,
+    input  wire                    en,
+    input  wire                    clear,
+    input  wire                    track_mode,
+    input  wire signed [17:0]      s_i,
+    input  wire signed [17:0]      s_q,
+    input  wire                    s_valid,
+    output wire signed [17:0]      m_i,
+    output wire signed [17:0]      m_q,
+    output wire                    m_valid,
+    output wire                    timing_lock
+);
+
+// 2.5 samples/half-symbol is 163840 in Q16.16.  The permitted interval is
+// deliberately much wider than 2.5 +/- 100 ppm (163840 +/- 16) so acquisition
+// can remove an arbitrary initial timing phase while still detecting rail hits.
+localparam signed [23:0] INTERVAL_NOM = 24'sd163840;
+localparam signed [23:0] INTERVAL_MIN = 24'sd147456;
+localparam signed [23:0] INTERVAL_MAX = 24'sd180224;
+localparam integer ACQ_KP_SHIFT   = 20;
+localparam integer ACQ_KI_SHIFT   = 26;
+localparam integer TRACK_KP_SHIFT = 23;
+localparam integer TRACK_KI_SHIFT = 29;
+localparam integer LOCK_COUNT     = 64;
+localparam [37:0] TED_LOCK_MAX    = 38'd4096;
+
+reg signed [17:0] hist_i_m1;
+reg signed [17:0] hist_i_0;
+reg signed [17:0] hist_i_p1;
+reg signed [17:0] hist_q_m1;
+reg signed [17:0] hist_q_0;
+reg signed [17:0] hist_q_p1;
+reg [2:0] history_count;
+reg [31:0] sample_position;
+reg [31:0] next_event_time;
+reg [15:0] event_mu;
+reg event_pending;
+
+reg signed [17:0] previous2_i;
+reg signed [17:0] previous2_q;
+reg signed [17:0] previous1_i;
+reg signed [17:0] previous1_q;
+reg [1:0] half_history_count;
+reg half_phase;
+
+reg signed [23:0] interval_integrator;
+reg signed [23:0] interval_reg;
+reg signed [23:0] phase_adjust;
+reg [37:0] ted_abs_average;
+reg [6:0] stable_symbols;
+reg timing_lock_reg;
+reg signed [17:0] m_i_reg;
+reg signed [17:0] m_q_reg;
+reg m_valid_reg;
+
+wire interp_issue = en && !clear && event_pending && s_valid;
+wire signed [17:0] farrow_i;
+wire signed [17:0] farrow_q;
+wire farrow_valid;
+
+rx_farrow_interp u_rx_farrow_interp (
+    .clk      (clk),
+    .rst_n    (rst_n),
+    .en       (en && !clear),
+    .s_i_m1   (hist_i_m1),
+    .s_i_0    (hist_i_0),
+    .s_i_p1   (hist_i_p1),
+    .s_i_p2   (s_i),
+    .s_q_m1   (hist_q_m1),
+    .s_q_0    (hist_q_0),
+    .s_q_p1   (hist_q_p1),
+    .s_q_p2   (s_q),
+    .s_mu     (event_mu),
+    .s_valid  (interp_issue),
+    .m_i      (farrow_i),
+    .m_q      (farrow_q),
+    .m_valid  (farrow_valid)
+);
+
+wire signed [18:0] ted_delta_i = $signed({previous2_i[17], previous2_i})
+                               - $signed({farrow_i[17], farrow_i});
+wire signed [18:0] ted_delta_q = $signed({previous2_q[17], previous2_q})
+                               - $signed({farrow_q[17], farrow_q});
+wire signed [36:0] ted_i_product = ted_delta_i * previous1_i;
+wire signed [36:0] ted_q_product = ted_delta_q * previous1_q;
+wire signed [37:0] ted_error = $signed({ted_i_product[36], ted_i_product})
+                              + $signed({ted_q_product[36], ted_q_product});
+
+// Divide a signed loop error by a power of two with symmetric round-to-nearest.
+// A direct arithmetic right shift rounds negative values toward minus infinity;
+// near zero that would turn a small negative error into -1 while the matching
+// positive error becomes 0, causing a persistent one-sided integrator drift.
+function signed [37:0] round_shift38;
+    input signed [37:0] value;
+    input integer shift_count;
+    reg signed [38:0] magnitude;
+    begin
+        if (value[37]) begin
+            magnitude = -$signed({value[37], value});
+            round_shift38 = -((magnitude
+                             + (39'sd1 <<< (shift_count - 1))) >>> shift_count);
+        end else begin
+            magnitude = $signed({value[37], value});
+            round_shift38 = (magnitude
+                            + (39'sd1 <<< (shift_count - 1))) >>> shift_count;
+        end
+    end
+endfunction
+
+// With e=(early-late)*mid, a positive error means the sampling event is late.
+// The loop must therefore reduce the event time/interval rather than increase it.
+wire signed [37:0] loop_i_step = track_mode ? -round_shift38(ted_error, TRACK_KI_SHIFT)
+                                             : -round_shift38(ted_error, ACQ_KI_SHIFT);
+wire signed [37:0] loop_p_step = track_mode ? -round_shift38(ted_error, TRACK_KP_SHIFT)
+                                             : -round_shift38(ted_error, ACQ_KP_SHIFT);
+
+function [37:0] abs38;
+    input signed [37:0] value;
+    begin
+        abs38 = value[37] ? -value : value;
+    end
+endfunction
+
+function signed [23:0] saturate_integrator;
+    input signed [37:0] value;
+    begin
+        if (value > 38'sd16384) begin
+            saturate_integrator = 24'sd16384;
+        end else if (value < -38'sd16384) begin
+            saturate_integrator = -24'sd16384;
+        end else begin
+            saturate_integrator = value[23:0];
+        end
+    end
+endfunction
+
+function signed [23:0] clamp_interval;
+    input signed [24:0] value;
+    begin
+        if (value > INTERVAL_MAX) begin
+            clamp_interval = INTERVAL_MAX;
+        end else if (value < INTERVAL_MIN) begin
+            clamp_interval = INTERVAL_MIN;
+        end else begin
+            clamp_interval = value[23:0];
+        end
+    end
+endfunction
+
+wire [37:0] ted_abs = abs38(ted_error);
+wire signed [37:0] integrator_sum = $signed({{14{interval_integrator[23]}}, interval_integrator})
+                                  + loop_i_step;
+wire signed [23:0] integrator_next = saturate_integrator(integrator_sum);
+wire signed [24:0] interval_sum = $signed({integrator_next[23], integrator_next})
+                                 + $signed({INTERVAL_NOM[23], INTERVAL_NOM});
+wire signed [23:0] interval_next = clamp_interval(interval_sum);
+wire signed [23:0] phase_adjust_next = saturate_integrator(loop_p_step);
+wire interval_at_limit = (interval_reg <= INTERVAL_MIN + 24'sd1)
+                      || (interval_reg >= INTERVAL_MAX - 24'sd1);
+// Modular timestamp comparison.  The signed subtraction remains valid across
+// the inevitable 32-bit Q16.16 wrap as long as the scheduled event is less
+// than half the counter range away; here it is only about 2.5 samples away.
+wire signed [31:0] event_time_delta = $signed(sample_position - next_event_time);
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        hist_i_m1          <= 18'sd0;
+        hist_i_0           <= 18'sd0;
+        hist_i_p1          <= 18'sd0;
+        hist_q_m1          <= 18'sd0;
+        hist_q_0           <= 18'sd0;
+        hist_q_p1          <= 18'sd0;
+        history_count      <= 3'd0;
+        sample_position    <= 32'd0;
+        next_event_time    <= 32'd0;
+        event_mu           <= 16'd0;
+        event_pending      <= 1'b0;
+        previous2_i        <= 18'sd0;
+        previous2_q        <= 18'sd0;
+        previous1_i        <= 18'sd0;
+        previous1_q        <= 18'sd0;
+        half_history_count <= 2'd0;
+        half_phase         <= 1'b0;
+        interval_integrator <= 24'sd0;
+        interval_reg       <= INTERVAL_NOM;
+        phase_adjust       <= 24'sd0;
+        ted_abs_average    <= 38'd0;
+        stable_symbols     <= 7'd0;
+        timing_lock_reg    <= 1'b0;
+        m_i_reg            <= 18'sd0;
+        m_q_reg            <= 18'sd0;
+        m_valid_reg        <= 1'b0;
+    end else if (!en || clear) begin
+        hist_i_m1          <= 18'sd0;
+        hist_i_0           <= 18'sd0;
+        hist_i_p1          <= 18'sd0;
+        hist_q_m1          <= 18'sd0;
+        hist_q_0           <= 18'sd0;
+        hist_q_p1          <= 18'sd0;
+        history_count      <= 3'd0;
+        sample_position    <= 32'd0;
+        next_event_time    <= 32'd0;
+        event_mu           <= 16'd0;
+        event_pending      <= 1'b0;
+        previous2_i        <= 18'sd0;
+        previous2_q        <= 18'sd0;
+        previous1_i        <= 18'sd0;
+        previous1_q        <= 18'sd0;
+        half_history_count <= 2'd0;
+        half_phase         <= 1'b0;
+        interval_integrator <= 24'sd0;
+        interval_reg       <= INTERVAL_NOM;
+        phase_adjust       <= 24'sd0;
+        ted_abs_average    <= 38'd0;
+        stable_symbols     <= 7'd0;
+        timing_lock_reg    <= 1'b0;
+        m_i_reg            <= 18'sd0;
+        m_q_reg            <= 18'sd0;
+        m_valid_reg        <= 1'b0;
+    end else begin
+        m_valid_reg <= 1'b0;
+
+        if (s_valid) begin
+            hist_i_m1       <= hist_i_0;
+            hist_i_0        <= hist_i_p1;
+            hist_i_p1       <= s_i;
+            hist_q_m1       <= hist_q_0;
+            hist_q_0        <= hist_q_p1;
+            hist_q_p1       <= s_q;
+            sample_position <= sample_position + 32'h0001_0000;
+
+            if (history_count < 3'd4) begin
+                history_count <= history_count + 1'b1;
+                if (history_count == 3'd3) begin
+                    next_event_time <= sample_position + INTERVAL_NOM;
+                end
+            end else begin
+                // A pending interpolation is consumed by this new p2 sample.
+                event_pending <= 1'b0;
+                // Interpolation is issued on the following valid input.  Waiting
+                // until sample_position is strictly beyond the event keeps an
+                // integer event (mu=0) aligned with s_0 instead of the preceding
+                // sample.  Fractional events are unaffected.
+                if (event_time_delta > 32'sd0) begin
+                    event_mu        <= next_event_time[15:0];
+                    event_pending   <= 1'b1;
+                    next_event_time <= next_event_time + interval_reg + phase_adjust;
+                    phase_adjust    <= 24'sd0;
+                end
+            end
+        end
+
+        if (farrow_valid) begin
+            previous2_i <= previous1_i;
+            previous2_q <= previous1_q;
+            previous1_i <= farrow_i;
+            previous1_q <= farrow_q;
+            half_phase  <= ~half_phase;
+            if (half_history_count < 2'd2) begin
+                half_history_count <= half_history_count + 1'b1;
+            end
+
+            // Even half-symbol events are the late sample for a completed
+            // early/mid/late triplet.  The next triplet reuses this late point.
+            if ((half_phase == 1'b0) && (half_history_count == 2'd2)) begin
+                m_i_reg     <= previous1_i;
+                m_q_reg     <= previous1_q;
+                m_valid_reg <= 1'b1;
+
+                interval_integrator <= integrator_next;
+                interval_reg <= interval_next;
+                phase_adjust <= phase_adjust_next;
+                ted_abs_average <= ted_abs_average
+                                 - (ted_abs_average >>> 5)
+                                 + (ted_abs >>> 5);
+
+                if ((ted_abs_average <= TED_LOCK_MAX) && !interval_at_limit) begin
+                    if (stable_symbols < LOCK_COUNT) begin
+                        stable_symbols <= stable_symbols + 1'b1;
+                    end
+                    if (stable_symbols == LOCK_COUNT - 1) begin
+                        timing_lock_reg <= 1'b1;
+                    end
+                end else begin
+                    stable_symbols  <= 7'd0;
+                    timing_lock_reg <= 1'b0;
+                end
+            end
+        end
+    end
+end
+
+assign m_i = m_i_reg;
+assign m_q = m_q_reg;
+assign m_valid = m_valid_reg;
+assign timing_lock = timing_lock_reg;
+
+endmodule
