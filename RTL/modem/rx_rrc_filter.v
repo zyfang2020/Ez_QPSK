@@ -14,7 +14,9 @@ module rx_rrc_filter (
     output wire                    m_valid
 );
 
-localparam integer IP_LATENCY = 17;
+// Measured AXIS input-to-output latency, including the IP interface stages.
+// XCI C_LATENCY=17 describes the core; the generated interface takes 19 clocks.
+localparam integer IP_LATENCY = 19;
 localparam integer OUTPUT_SHIFT = 17;
 
 wire [23:0] i_s_axis_data_tdata;
@@ -114,7 +116,7 @@ always @(posedge clk) begin
         end
         if ((i_m_axis_data_tvalid || q_m_axis_data_tvalid)
             != valid_pipe[IP_LATENCY-1]) begin
-            $error("rx_rrc_filter IP latency does not match C_LATENCY");
+            $error("rx_rrc_filter AXIS latency does not match IP_LATENCY");
         end
     end
 end

@@ -4,8 +4,9 @@
 // quiet input cannot walk the gain upward into permanent saturation.
 // -----------------------------------------------------------------------------
 module rx_agc #(
-    parameter [40:0] SIGNAL_ON_POWER   = 41'd262144,
-    parameter [40:0] SIGNAL_OFF_POWER  = 41'd65536
+    // Pre-gain RRC sample units: complex RMS 64 on / 32 off.
+    parameter [40:0] SIGNAL_ON_POWER   = 41'd4096,
+    parameter [40:0] SIGNAL_OFF_POWER  = 41'd1024
 ) (
     input  wire                    clk,
     input  wire                    rst_n,

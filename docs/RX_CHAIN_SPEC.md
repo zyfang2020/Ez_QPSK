@@ -411,6 +411,12 @@ DDS Compiler 6.0 的直接 phase-LUT 输入宽度上限为 16 bit。为保持 DD
 
 IP_LATENCY 必须在 DDS IP 生成后根据真实输出 latency 回填。本文件不得猜测 latency。
 
+当前无 TREADY 的 DDS 在 phase TVALID 为 0 时停止内部推进。
+wrapper 必须将 IP 的 phase TVALID 固定为 1（无样本的时钟输入占位相位），
+使 DDS 始终按 clk 推进；真实 `s_valid` 和 tag 单独延迟 6 级后标记输出。
+调用者 NCO 仍仅在真实输入 valid 时推进，不能因占位输入改变其相位状态。
+此方式保证连续、稀疏输入和最后一个样本均具有相同的固定延迟。
+
 如果 IP 提供 input tready，仿真时必须检查：
 
     s_valid && !ip_s_axis_tready
@@ -552,6 +558,12 @@ RRC 固定参数：
     MAX_GAIN_SHIFT    = +6
     SIGNAL_ON_COUNT   = 64 valid samples
     SIGNAL_OFF_COUNT  = 256 valid samples
+    SIGNAL_ON_POWER   = 4096 (pre-gain RRC complex power)
+    SIGNAL_OFF_POWER  = 1024 (pre-gain RRC complex power)
+
+功率门限使用放大前的 RRC 整数采样单位，名义复数 RMS 开/关门限为
+64/32；实际判定还受功率 IIR 的建立时间及整数舍入影响。位宽扩展不等于
+幅度放大。顶层显式设置相同门限，板级噪声底须在后续硬件验收中确认。
 
 signal_present 必须有迟滞。门限数值允许作为 parameter 暴露，但默认值只能由顶层统一设置，小模块不得自适应修改。
 
@@ -642,17 +654,34 @@ Gardner error 固定为：
 
 track_mode=0 使用捕获环路系数，track_mode=1 使用窄带跟踪系数。
 
+Gardner 定时环同时负责初始采样相位恢复和小幅符号率偏差跟踪。
+PI 环的积分项通过持续调整 timing NCO 的 half-symbol interval 补偿
+TX/RX 符号钟偏差；不增加独立的符号率估计器、符号率跟踪环或新模块。
+
 具体 PI 系数必须以 shift-add 参数实现，并在单元测试中覆盖：
 
     2.000 Msym/s
-    2.006 Msym/s
-    2.010 Msym/s
+    1.9998 Msym/s (-100 ppm)
+    2.0002 Msym/s (+100 ppm)
 
 timing_lock 不得仅依赖经过的时间。至少同时检查：
 
 - TED error 的滑动绝对值；
 - timing interval 未触及上下限；
 - 连续有效 symbol 数。
+
+当前实现的锁定统计使用 256-symbol IIR，同时要求
+`mean(abs(TED)) <= 2*mean(mid_power)` 和
+`abs(mean(TED)) <= mean(mid_power)/8`，并设置非零功率下限。
+原始 TED 存在随机数据自噪声，不能直接与固定小整数比较。
+先积累 1024 symbols 的统计，再要求连续 64 symbols 满足上述条件；
+等待计数不能代替误差与 interval 检查。
+
+PI 初值为捕获 `KP_SHIFT=16, KI_SHIFT=26`，跟踪
+`KP_SHIFT=18, KI_SHIFT=29`。积分累加保留额外 12 个小数位，
+输出到 Q16.16 interval 前对称舍入，以免每次微小修正被丢弃。
+向无符号 32-bit 时间戳加有符号修正时，必须先显式符号扩展到 32 bit，
+再做模加法。
 
 ### 9.9 rx_carrier_recovery
 
@@ -936,7 +965,7 @@ frame mode 固定输出：
 生成 IP 后必须把以下实际值回填本节：
 
     DDS_IP_LATENCY = 6
-    # 来源：IP/generated/qpsk_rx_dds/qpsk_rx_dds.xci:94，MODELPARAM_VALUE.C_LATENCY=6。
+    # 来源：IP/generated/qpsk_rx_dds/qpsk_rx_dds.xci:94，MODELPARAM_VALUE.C_LATENCY=6；Sim/tb_rx_dsp_ips.v 使用真实 IP 验证六级时钟流水，前提为 IP phase TVALID 恒为 1。
     DDS_HAS_INPUT_TREADY = false
     # 来源：IP/generated/qpsk_rx_dds/qpsk_rx_dds.xci:93，MODELPARAM_VALUE.C_HAS_TREADY=0；IP/generated/qpsk_rx_dds/qpsk_rx_dds.veo:58-62 无 s_axis_phase_tready。
     DDS_OUTPUT_TDATA_LAYOUT = m_axis_data_tdata[31:16]=signed sine, [15:0]=signed cosine (two's-complement Q1.15)
@@ -975,8 +1004,8 @@ frame mode 固定输出：
 
 生成后回填：
 
-    RRC_IP_LATENCY = 17
-    # 来源：IP/generated/qpsk_rx_rrc_fir/qpsk_rx_rrc_fir.xci:118，MODELPARAM_VALUE.C_LATENCY=17。
+    RRC_IP_LATENCY = 19
+    # 来源：Sim/tb_rx_dsp_ips.v 的真实生成 IP 仿真，AXIS 外部 valid 为 19 级时钟流水；IP/generated/qpsk_rx_rrc_fir/qpsk_rx_rrc_fir.xci:118 的 C_LATENCY=17 为内核值，不含此处实测的额外 2 级接口延迟。
     RRC_OUTPUT_W = 39
     # 来源：IP/generated/qpsk_rx_rrc_fir/qpsk_rx_rrc_fir.xci:135，C_OUTPUT_WIDTH=39；IP/generated/qpsk_rx_rrc_fir/qpsk_rx_rrc_fir.veo:63 为 40-bit AXIS 总线，valid payload 为 [38:0]。
     RRC_OUTPUT_BINARY_POINT = 17
@@ -1011,7 +1040,8 @@ IP 必须通过 scripts/create_rx_dsp_ips.tcl 从干净工程重建。不得依�
 ### 13.4 Gardner
 
 - 初始 timing offset 覆盖一个 symbol 全范围；
-- symbol rate 覆盖 2.000、2.006、2.010 Msym/s；
+- symbol rate 覆盖 2.000 Msym/s 和 +/-100 ppm
+  （1.9998/2.0002 Msym/s）；
 - 输出 symbol rate 与输入参考长期一致；
 - timing lock 后不持续 slip；
 - carrier 固定相位变化不破坏定时恢复。
@@ -1051,13 +1081,15 @@ IP 必须通过 scripts/create_rx_dsp_ips.tcl 从干净工程重建。不得依�
 3. random external：
    - +/-15 kHz CFO；
    - +/-35 kHz CFO；
-   - 2.006 Msym/s；
+   - 符号率偏差 +100 ppm（2.0002 Msym/s）；
    - 幅度和 DC 缓慢漂移；
    - ADC quantization noise。
 
 4. clock drift：
-   - 2.010 Msym/s；
-   - 长度至少 3200 locked payload symbols；
+   - 分别覆盖 -100 ppm 和 +100 ppm
+     （1.9998/2.0002 Msym/s）；
+   - 长度至少 20000 locked payload symbols，使 100 ppm 偏差在无跟踪时
+     累计约 2 个完整 symbol 的定时漂移；
    - 不允许 timing lock drop。
 
 5. late start：

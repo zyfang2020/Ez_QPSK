@@ -8,10 +8,13 @@
 - `Tool/data`：离线测试数据（可选）
 
 当前已提供：
+- `Tool/python/check_rx_dsp_ips.py`：真实 DDS/RRC IP 的 tag、valid、延迟与卷积回归，无额外 Python 包依赖；见 `Sim/README.md`。
 - `Tool/matlab/qpsk_single_dac_demod_demo.m`
 - `Tool/matlab/qpsk_uart_capture_demod.m`
 - `Tool/python/uart_capture_qpsk.py`
 - `Tool/python/decode_rx_demod_ila.py`
+- `Tool/python/check_rx_recovery.py`：新 RX AGC/Gardner 的实际 RTL 定向回归；
+  运行方法及通过判据见 `Sim/README.md`。
 
 ## ILA external RX debug 解码
 

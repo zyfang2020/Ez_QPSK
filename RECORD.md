@@ -73,3 +73,17 @@
   - `scripts/README.md` 承接脚本清单和 artifacts 产物说明。
   - `AGENTS.md` 精简为 AI 指令与避坑手册。
   - 新增本 `RECORD.md` 保存调试时间线。
+
+## 2026-09-07
+
+- RX DSP 接口与 AGC 标定：
+  - `rx_dds_wrapper` 将无 TREADY 的 DDS phase `TVALID` 固定为高，使内部流水在空拍和禁用期间也按时钟持续推进；真实 sample 的 valid/tag 仍单独延迟 6 级。
+  - `rx_rrc_filter` 将 wrapper 的实测 AXIS 输入到输出延迟由 17 修正为 19 个时钟；XCI 中的 `C_LATENCY=17` 仅描述内核延迟。
+  - AGC 的 pre-gain RRC complex-power 开/关门限统一为 `4096/1024`（名义 complex RMS `64/32`），顶层和模块默认参数保持一致。
+- Gardner 定时恢复增强：
+  - PI 环保留 12-bit 小数积分项，并修正有符号 interval/phase correction 加入 Q16.16 时间戳时的显式符号扩展。
+  - 提高捕获/跟踪比例增益，加入 256-symbol TED/中点功率统计、1024-symbol warmup 和连续 64-symbol 锁定判据；目标覆盖 `+/-100 ppm` 的符号率偏差。
+- 验证与测试输入：
+  - 新增实际 RTL 的 AGC/Gardner 定向回归，以及真实生成 DDS/RRC IP 的 tag、valid、延迟和定点卷积回归。
+  - `qpsk_test_gen` frame 模式改为 32-symbol 固定同步字加 256-symbol PRBS7 payload，便于帧同步和可复现实验。
+  - `Sim/README.md`、`Tool/README.md` 和 RX chain 规格/任务文档同步了入口、时序实测值和 `+/-100 ppm` 验收要求。

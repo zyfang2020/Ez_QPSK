@@ -16,6 +16,24 @@
 
 ## 运行方式
 
+新 RX 链路的 AGC/Gardner 定向回归（区别于下方旧 demod 仿真）：
+
+```powershell
+python Tool/python/check_rx_recovery.py
+```
+
+依赖 NumPy、SciPy 和 Vivado 2020.2；可用 `--vivado-bin` 指定工具目录，
+`--quick` 只跑 AGC 和标称定时场景。入口编译实际 `rx_agc`、
+`rx_farrow_interp`、`rx_timing_gardner`，使用 `tb_rx_agc.v` 和
+`tb_rx_timing_gardner.v`，不需要打开 XPR。
+检查噪声拒绝、弱信号捕获、增益及信号消失后的释放；定时激励由固定种子
+QPSK 经实际 COE 的收发 RRC 卷积生成，覆盖初始定时偏移、幅度和 ±100 ppm。
+每例约 32000 symbols，允许前 10000 symbols 收敛，随后至少 20000 symbols
+必须以固定参考偏移逐个匹配、无掉锁，并检查输出计数与时间戳回绕。
+Python 计分器最终打印 `[PASS]` 才算通过，TB 的 `[DONE]` 仅表示向量运行完毕。
+生成向量、日志和 XSim 快照保存在 `artifacts/rx_recovery_regression`。
+此入口不是完整 ADC 到 payload 的端到端验收。
+
 推荐通过 `scripts/` 下的批处理脚本运行仿真；脚本清单见 `scripts/README.md`。
 
 常用 smoke 入口：
@@ -30,6 +48,18 @@
 这些脚本会打开工程根目录下的 `Ez_QPSK.xpr`，设置对应 testbench 为仿真顶层，并运行到 testbench 结束。干净 checkout 后应先按根目录 `README.md` 的工程恢复说明生成 `Ez_QPSK.xpr`。
 
 ## 通过判据
+
+真实 RX DDS/RRC 接口回归（先通过 `scripts/create_rx_dsp_ips.tcl` 生成 IP）：
+
+```powershell
+python Tool/python/check_rx_dsp_ips.py
+```
+
+`tb_rx_dsp_ips.v` 使用生成的 DDS/FIR 模型和 MIF，检查 500 个 DDS
+phase/tag 的连续、稀疏、不规则间隔及尾样本排空；200 个 RRC 输出与
+量化系数的整数卷积逐样本精确比较，并验证 19 级 AXIS 延迟。
+DDS 的固定 6 级延迟以 IP phase TVALID 恒为 1 为前提。
+日志和向量保存在 `artifacts/rx_dsp_ips_regression`，不依赖行为替代模型。
 
 - testbench 打印 `[PASS]` 并正常 `$finish` 表示该入口通过。
 - testbench 打印 `[FAIL]` 时会给出失败原因；对应批处理脚本应返回非零退出码。

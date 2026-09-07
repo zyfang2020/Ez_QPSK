@@ -22,7 +22,11 @@ wire [31:0] ip_m_axis_data_tdata;
 wire        ip_m_axis_data_tvalid;
 wire        ip_s_axis_phase_tvalid;
 
-assign ip_s_axis_phase_tvalid = en && s_valid;
+// This no-TREADY DDS uses phase TVALID as an internal pipeline advance.
+// Feed a phase on every clock (including bubbles/disable) so its six stages
+// have a fixed clock latency.  Only the delayed metadata marks real samples;
+// dummy phases neither advance the caller's NCO nor escape as valid outputs.
+assign ip_s_axis_phase_tvalid = 1'b1;
 assign m_cos = $signed(ip_m_axis_data_tdata[15:0]);
 assign m_sin = $signed(ip_m_axis_data_tdata[31:16]);
 

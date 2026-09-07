@@ -4,7 +4,7 @@
 // 模式:
 //   0: Gray 顺序循环 00->01->11->10
 //   1: PRBS(7-bit LFSR) 输出低2位
-//   2: 帧模式(前8符号训练序列 + 后24符号PRBS)
+//   2: 帧模式(32符号固定同步字 + 256符号PRBS7 payload)
 //   3: 常量 cfg_sym
 // -----------------------------------------------------------------------------
 module qpsk_test_gen (
@@ -23,15 +23,18 @@ localparam [1:0] MODE_PRBS  = 2'd1;
 localparam [1:0] MODE_FRAME = 2'd2;
 localparam [1:0] MODE_CONST = 2'd3;
 
-localparam integer TRAIN_LEN = 8;
-localparam integer FRAME_LEN = 32;
+localparam integer SYNC_SYMBOLS    = 32;
+localparam integer PAYLOAD_SYMBOLS = 256;
+localparam integer BLOCK_SYMBOLS   = SYNC_SYMBOLS + PAYLOAD_SYMBOLS;
+localparam [6:0]   PRBS7_SEED      = 7'h5D;
+localparam [63:0]  SYNC_WORD       = 64'h3897_DDCA_927A_314C;
 
 reg [1:0] seq_idx;
 reg [6:0] lfsr;
-reg [4:0] frame_pos;
+reg [8:0] frame_pos;
 // seq_idx: Gray循环索引
 // lfsr: PRBS状态
-// frame_pos: 帧内符号位置（用于训练段/数据段切换）
+// frame_pos: 288-symbol block 内的位置（至少9 bit）
 
 function [1:0] gray_seq4;
     input [1:0] idx;
@@ -57,8 +60,8 @@ endfunction
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         seq_idx   <= 2'd0;
-        lfsr      <= 7'h5D;
-        frame_pos <= 5'd0;
+        lfsr      <= PRBS7_SEED;
+        frame_pos <= 9'd0;
         m_sym     <= 2'b00;
         m_valid   <= 1'b0;
     end else begin
@@ -70,7 +73,7 @@ always @(posedge clk or negedge rst_n) begin
                     // 固定 Gray 序列循环: 00->01->11->10
                     m_sym <= gray_seq4(seq_idx);
                     seq_idx <= seq_idx + 2'd1;
-                    frame_pos <= 5'd0;
+                    frame_pos <= 9'd0;
                 end
 
                 MODE_PRBS: begin
@@ -78,22 +81,26 @@ always @(posedge clk or negedge rst_n) begin
                     m_sym <= lfsr[1:0];
                     lfsr <= lfsr7_next(lfsr);
                     seq_idx <= seq_idx + 2'd1;
-                    frame_pos <= 5'd0;
+                    frame_pos <= 9'd0;
                 end
 
                 MODE_FRAME: begin
-                    // 帧模式: 前 TRAIN_LEN 个符号使用固定训练序列，之后使用 PRBS
-                    if (frame_pos < TRAIN_LEN) begin
-                        m_sym <= gray_seq4(frame_pos[1:0]);
+                    // 帧模式: 32-symbol sync (MSB-first) + 256-symbol PRBS7 payload
+                    if (frame_pos < SYNC_SYMBOLS) begin
+                        m_sym <= SYNC_WORD[63 - (frame_pos << 1) -: 2];
+                        // Payload 第一个 symbol 必须使用固定 seed 的低两位。
+                        if (frame_pos == (SYNC_SYMBOLS - 1)) begin
+                            lfsr <= PRBS7_SEED;
+                        end
                     end else begin
                         m_sym <= lfsr[1:0];
                         lfsr <= lfsr7_next(lfsr);
                     end
 
-                    if (frame_pos == (FRAME_LEN - 1)) begin
-                        frame_pos <= 5'd0;
+                    if (frame_pos == (BLOCK_SYMBOLS - 1)) begin
+                        frame_pos <= 9'd0;
                     end else begin
-                        frame_pos <= frame_pos + 5'd1;
+                        frame_pos <= frame_pos + 9'd1;
                     end
                     seq_idx <= seq_idx + 2'd1;
                 end
@@ -102,19 +109,19 @@ always @(posedge clk or negedge rst_n) begin
                     // 输出固定符号，便于单点联调
                     m_sym <= cfg_sym;
                     seq_idx <= seq_idx + 2'd1;
-                    frame_pos <= 5'd0;
+                    frame_pos <= 9'd0;
                 end
 
                 default: begin
                     // 兜底分支，避免非法模式导致状态不可预期
                     m_sym <= 2'b00;
                     seq_idx <= 2'd0;
-                    frame_pos <= 5'd0;
+                    frame_pos <= 9'd0;
                 end
             endcase
         end else if (!en) begin
             // 关闭发生器时将帧位置归零，便于下次从帧头开始
-            frame_pos <= 5'd0;
+            frame_pos <= 9'd0;
         end
     end
 end

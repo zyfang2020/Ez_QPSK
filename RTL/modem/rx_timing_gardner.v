@@ -23,12 +23,17 @@ module rx_timing_gardner (
 localparam signed [23:0] INTERVAL_NOM = 24'sd163840;
 localparam signed [23:0] INTERVAL_MIN = 24'sd147456;
 localparam signed [23:0] INTERVAL_MAX = 24'sd180224;
-localparam integer ACQ_KP_SHIFT   = 20;
+localparam integer ACQ_KP_SHIFT   = 16;
 localparam integer ACQ_KI_SHIFT   = 26;
-localparam integer TRACK_KP_SHIFT = 23;
+localparam integer TRACK_KP_SHIFT = 18;
 localparam integer TRACK_KI_SHIFT = 29;
+localparam integer INTEGRATOR_FRAC = 12;
 localparam integer LOCK_COUNT     = 64;
-localparam [37:0] TED_LOCK_MAX    = 38'd4096;
+// Gardner has data-dependent self-noise even at the correct sampling phase.
+// Compare both its mean and mean magnitude with mid-sample power, in the same
+// squared-amplitude units.  A longer mean rejects random symbol transitions.
+localparam integer LOCK_AVG_SHIFT = 8;
+localparam integer LOCK_WARMUP = 1024;
 
 reg signed [17:0] hist_i_m1;
 reg signed [17:0] hist_i_0;
@@ -49,10 +54,13 @@ reg signed [17:0] previous1_q;
 reg [1:0] half_history_count;
 reg half_phase;
 
-reg signed [23:0] interval_integrator;
+reg signed [35:0] interval_integrator;
 reg signed [23:0] interval_reg;
 reg signed [23:0] phase_adjust;
 reg [37:0] ted_abs_average;
+reg signed [37:0] ted_mean;
+reg [37:0] mid_power_average;
+reg [10:0] lock_warmup;
 reg [6:0] stable_symbols;
 reg timing_lock_reg;
 reg signed [17:0] m_i_reg;
@@ -115,8 +123,10 @@ endfunction
 
 // With e=(early-late)*mid, a positive error means the sampling event is late.
 // The loop must therefore reduce the event time/interval rather than increase it.
-wire signed [37:0] loop_i_step = track_mode ? -round_shift38(ted_error, TRACK_KI_SHIFT)
-                                             : -round_shift38(ted_error, ACQ_KI_SHIFT);
+// Retain fractional interval corrections instead of rounding each small
+// tracking error to zero before it can accumulate.
+wire signed [37:0] loop_i_step = track_mode ? -round_shift38(ted_error, TRACK_KI_SHIFT - INTEGRATOR_FRAC)
+                                             : -round_shift38(ted_error, ACQ_KI_SHIFT - INTEGRATOR_FRAC);
 wire signed [37:0] loop_p_step = track_mode ? -round_shift38(ted_error, TRACK_KP_SHIFT)
                                              : -round_shift38(ted_error, ACQ_KP_SHIFT);
 
@@ -154,9 +164,24 @@ function signed [23:0] clamp_interval;
 endfunction
 
 wire [37:0] ted_abs = abs38(ted_error);
-wire signed [37:0] integrator_sum = $signed({{14{interval_integrator[23]}}, interval_integrator})
+wire signed [35:0] mid_i_square = previous1_i * previous1_i;
+wire signed [35:0] mid_q_square = previous1_q * previous1_q;
+wire [37:0] mid_power = {2'b0, mid_i_square} + {2'b0, mid_q_square};
+wire signed [38:0] ted_mean_delta = $signed({ted_error[37], ted_error})
+                                  - $signed({ted_mean[37], ted_mean});
+wire timing_metric_ok = (lock_warmup == LOCK_WARMUP)
+                     && (mid_power_average >= 38'd4096)
+                     && (ted_abs_average <= (mid_power_average << 1))
+                     && (abs38(ted_mean) <= (mid_power_average >> 3));
+wire signed [37:0] integrator_sum = $signed({{2{interval_integrator[35]}}, interval_integrator})
                                   + loop_i_step;
-wire signed [23:0] integrator_next = saturate_integrator(integrator_sum);
+wire signed [35:0] integrator_acc_next = (integrator_sum > 38'sd67108864)
+                                     ? 36'sd67108864
+                                     : (integrator_sum < -38'sd67108864)
+                                     ? -36'sd67108864 : integrator_sum[35:0];
+wire signed [37:0] integrator_rounded = round_shift38(
+    $signed({{2{integrator_acc_next[35]}}, integrator_acc_next}), INTEGRATOR_FRAC);
+wire signed [23:0] integrator_next = integrator_rounded[23:0];
 wire signed [24:0] interval_sum = $signed({integrator_next[23], integrator_next})
                                  + $signed({INTERVAL_NOM[23], INTERVAL_NOM});
 wire signed [23:0] interval_next = clamp_interval(interval_sum);
@@ -187,10 +212,13 @@ always @(posedge clk or negedge rst_n) begin
         previous1_q        <= 18'sd0;
         half_history_count <= 2'd0;
         half_phase         <= 1'b0;
-        interval_integrator <= 24'sd0;
+        interval_integrator <= 36'sd0;
         interval_reg       <= INTERVAL_NOM;
         phase_adjust       <= 24'sd0;
         ted_abs_average    <= 38'd0;
+        ted_mean           <= 38'sd0;
+        mid_power_average  <= 38'd0;
+        lock_warmup        <= 11'd0;
         stable_symbols     <= 7'd0;
         timing_lock_reg    <= 1'b0;
         m_i_reg            <= 18'sd0;
@@ -214,10 +242,13 @@ always @(posedge clk or negedge rst_n) begin
         previous1_q        <= 18'sd0;
         half_history_count <= 2'd0;
         half_phase         <= 1'b0;
-        interval_integrator <= 24'sd0;
+        interval_integrator <= 36'sd0;
         interval_reg       <= INTERVAL_NOM;
         phase_adjust       <= 24'sd0;
         ted_abs_average    <= 38'd0;
+        ted_mean           <= 38'sd0;
+        mid_power_average  <= 38'd0;
+        lock_warmup        <= 11'd0;
         stable_symbols     <= 7'd0;
         timing_lock_reg    <= 1'b0;
         m_i_reg            <= 18'sd0;
@@ -250,7 +281,12 @@ always @(posedge clk or negedge rst_n) begin
                 if (event_time_delta > 32'sd0) begin
                     event_mu        <= next_event_time[15:0];
                     event_pending   <= 1'b1;
-                    next_event_time <= next_event_time + interval_reg + phase_adjust;
+                    // Extend signed corrections before the unsigned modulo
+                    // timestamp addition; zero extension adds 256 samples for
+                    // every negative 24-bit phase correction.
+                    next_event_time <= next_event_time
+                                     + {{8{interval_reg[23]}}, interval_reg}
+                                     + {{8{phase_adjust[23]}}, phase_adjust};
                     phase_adjust    <= 24'sd0;
                 end
             end
@@ -273,14 +309,20 @@ always @(posedge clk or negedge rst_n) begin
                 m_q_reg     <= previous1_q;
                 m_valid_reg <= 1'b1;
 
-                interval_integrator <= integrator_next;
+                interval_integrator <= integrator_acc_next;
                 interval_reg <= interval_next;
                 phase_adjust <= phase_adjust_next;
                 ted_abs_average <= ted_abs_average
-                                 - (ted_abs_average >>> 5)
-                                 + (ted_abs >>> 5);
+                                 - (ted_abs_average >> LOCK_AVG_SHIFT)
+                                 + (ted_abs >> LOCK_AVG_SHIFT);
+                ted_mean <= ted_mean + (ted_mean_delta >>> LOCK_AVG_SHIFT);
+                mid_power_average <= mid_power_average
+                                   - (mid_power_average >> LOCK_AVG_SHIFT)
+                                   + (mid_power >> LOCK_AVG_SHIFT);
+                if (lock_warmup < LOCK_WARMUP)
+                    lock_warmup <= lock_warmup + 1'b1;
 
-                if ((ted_abs_average <= TED_LOCK_MAX) && !interval_at_limit) begin
+                if (timing_metric_ok && !interval_at_limit) begin
                     if (stable_symbols < LOCK_COUNT) begin
                         stable_symbols <= stable_symbols + 1'b1;
                     end

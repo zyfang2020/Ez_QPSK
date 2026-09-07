@@ -99,8 +99,8 @@ module qpsk_rx_demod #(
     );
 
     rx_agc #(
-        .SIGNAL_ON_POWER  (41'd262144),
-        .SIGNAL_OFF_POWER (41'd65536)
+        .SIGNAL_ON_POWER  (41'd4096),
+        .SIGNAL_OFF_POWER (41'd1024)
     ) u_rx_agc (
         .clk            (clk),
         .rst_n          (rst_n),

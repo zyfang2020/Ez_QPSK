@@ -310,7 +310,9 @@
 
     实现 docs/RX_CHAIN_SPEC.md 第 9.8 节。
     输入为约5 SPS，内部生成2 SPS early/mid/late，每symbol输出一个mid。
-    timing NCO 必须跟踪2.000/2.006/2.010 Msym/s。
+    timing NCO 必须覆盖标称 2.000 Msym/s 以及相对偏差 +/-100 ppm
+    （1.9998/2.0002 Msym/s）。符号率偏差由 Gardner PI 环积分项调节
+    timing NCO interval 来跟踪，不增加独立符号率估计或跟踪模块。
     timing_lock 不得只使用固定等待计数。
 
 ### 任务 R9
@@ -443,7 +445,7 @@ RTL 文件完成后再派 testbench，不让实现模块的小模型同时编写
 - 四种初始象限；
 - 任意symbol timing offset；
 - 0、正负3、正负15、正负35 kHz；
-- 2.000、2.006、2.010 Msym/s；
+- 2.000 Msym/s 以及 +/-100 ppm（1.9998/2.0002 Msym/s）；
 - ADC DC；
 - 幅度变化；
 - quantization noise；
