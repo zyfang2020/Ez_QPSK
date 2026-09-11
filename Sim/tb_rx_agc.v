@@ -6,10 +6,23 @@ module tb_rx_agc;
     reg signed [19:0] s_i = 0, s_q = 0;
     wire signed [17:0] m_i, m_q;
     wire m_valid, present;
-    integer k;
+    integer k, inputs=0, outputs=0;
+    reg expected_valid;
     rx_agc dut (.clk(clk), .rst_n(rst_n), .en(1'b1),
         .s_i(s_i), .s_q(s_q), .s_valid(s_valid),
         .m_i(m_i), .m_q(m_q), .m_valid(m_valid), .signal_present(present));
+    always @(posedge clk) begin
+        expected_valid=rst_n && s_valid;
+        if(expected_valid)inputs=inputs+1;
+        #1;
+        if(m_valid!==expected_valid)$fatal(1,"[FAIL] AGC valid alignment");
+        if(m_valid)begin
+            outputs=outputs+1;
+            if((^{m_i,m_q,present})===1'bx)$fatal(1,"[FAIL] AGC X");
+            if(s_i!=0 && m_i!=0 && s_i[19]!==m_i[17])$fatal(1,"[FAIL] AGC I polarity");
+            if(s_q!=0 && m_q!=0 && s_q[19]!==m_q[17])$fatal(1,"[FAIL] AGC Q polarity");
+        end
+    end
     task samples;
         input integer amplitude, length;
         begin
@@ -33,7 +46,15 @@ module tb_rx_agc;
         if(!present || dut.gain_shift != 6 || m_i == 0) $fatal(1,"[FAIL] 200 signal not amplified");
         samples(4, 15000);
         if(present || dut.gain_shift != 0) $fatal(1,"[FAIL] noise keeps AGC alive");
+        samples(524287, 10000);
+        if(!present || dut.gain_shift>=0)$fatal(1,"[FAIL] AGC high amplitude gain");
+        // Worst initial power is 2*(2^19-1)^2. With tau=1024 samples,
+        // reaching 1024 takes about 20600 samples, then 256 for OFF debounce.
+        samples(0, 25000);
+        if(present || m_i!==0 || m_q!==0)$fatal(1,"[FAIL] AGC zero release");
+        if(inputs!=outputs || outputs<60000)$fatal(1,"[FAIL] AGC count/drain");
         $display("[PASS] AGC noise rejection, signal acquisition, gain and release");
         $finish;
     end
+    initial begin #8000000;$fatal(1,"[FAIL] AGC timeout");end
 endmodule

@@ -186,6 +186,9 @@ module qpsk_rx_demod #(
 
     assign m_sym   = resolved_sym;
     assign m_valid = resolved_valid && manager_rx_lock;
-    assign m_lock  = signal_present && timing_lock && carrier_lock && sync_lock;
+    // Qualify the component locks with the manager's TRACK state so m_lock
+    // cannot precede the first payload-valid window by one control cycle.
+    assign m_lock  = manager_rx_lock && signal_present && timing_lock
+                   && carrier_lock && sync_lock;
 
 endmodule

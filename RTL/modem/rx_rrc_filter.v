@@ -17,6 +17,7 @@ module rx_rrc_filter (
 // Measured AXIS input-to-output latency, including the IP interface stages.
 // XCI C_LATENCY=17 describes the core; the generated interface takes 19 clocks.
 localparam integer IP_LATENCY = 19;
+localparam integer HISTORY_SAMPLES = 41;
 localparam integer OUTPUT_SHIFT = 17;
 
 wire [23:0] i_s_axis_data_tdata;
@@ -34,6 +35,13 @@ wire signed [39:0] i_rounded;
 wire signed [39:0] q_rounded;
 
 reg [IP_LATENCY-1:0] valid_pipe;
+reg [IP_LATENCY-1:0] clean_pipe;
+reg [5:0] history_fill;
+
+wire input_accepted = en && s_valid
+                    && i_s_axis_data_tready && q_s_axis_data_tready;
+wire input_history_clean = input_accepted
+                         && (history_fill >= HISTORY_SAMPLES - 1);
 
 function signed [39:0] round_q17;
     input signed [38:0] value;
@@ -90,16 +98,23 @@ qpsk_rx_rrc_fir u_qpsk_rx_rrc_fir_q (
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         valid_pipe <= {IP_LATENCY{1'b0}};
+        clean_pipe <= {IP_LATENCY{1'b0}};
+        history_fill <= 6'd0;
     end else if (!en) begin
         valid_pipe <= {IP_LATENCY{1'b0}};
+        clean_pipe <= {IP_LATENCY{1'b0}};
+        history_fill <= 6'd0;
     end else begin
-        valid_pipe <= {valid_pipe[IP_LATENCY-2:0], s_valid};
+        valid_pipe <= {valid_pipe[IP_LATENCY-2:0], input_accepted};
+        clean_pipe <= {clean_pipe[IP_LATENCY-2:0], input_history_clean};
+        if (input_accepted && history_fill < HISTORY_SAMPLES)
+            history_fill <= history_fill + 1'b1;
     end
 end
 
 assign m_i = saturate20(i_rounded);
 assign m_q = saturate20(q_rounded);
-assign m_valid = en && valid_pipe[IP_LATENCY-1]
+assign m_valid = en && clean_pipe[IP_LATENCY-1]
                && i_m_axis_data_tvalid && q_m_axis_data_tvalid;
 
 // synopsys translate_off

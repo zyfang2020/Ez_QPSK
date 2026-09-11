@@ -15,7 +15,12 @@ module rx_decim_fir (
     output wire                    m_valid
 );
 
-localparam integer IP_LATENCY = 12;
+// Measured AXIS input-to-output latency, including the generated interface.
+// XCI C_LATENCY=12 describes the core; the wrapper observes 14 pipeline stages.
+localparam integer IP_LATENCY = 14;
+// FIR Compiler pads the 87 nonzero taps by six positions on each side; the
+// oldest nonzero coefficient is therefore at delay 92.
+localparam integer HISTORY_SAMPLES = 93;
 localparam integer OUTPUT_SHIFT = 17;
 
 wire [23:0] i_s_axis_data_tdata;
@@ -33,6 +38,14 @@ wire signed [36:0] i_rounded;
 wire signed [36:0] q_rounded;
 
 reg [IP_LATENCY-1:0] valid_pipe;
+reg [IP_LATENCY-1:0] clean_pipe;
+reg [6:0] history_fill;
+
+wire input_accepted = en && s_valid
+                    && i_s_axis_data_tready && q_s_axis_data_tready;
+// The sample that replaces the oldest nonzero history position is clean.
+wire input_history_clean = input_accepted
+                         && (history_fill >= HISTORY_SAMPLES - 1);
 
 function signed [36:0] round_q17;
     input signed [35:0] value;
@@ -89,16 +102,25 @@ qpsk_rx_decim_fir u_qpsk_rx_decim_fir_q (
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         valid_pipe <= {IP_LATENCY{1'b0}};
+        clean_pipe <= {IP_LATENCY{1'b0}};
+        history_fill <= 7'd0;
     end else if (!en) begin
         valid_pipe <= {IP_LATENCY{1'b0}};
+        clean_pipe <= {IP_LATENCY{1'b0}};
+        history_fill <= 7'd0;
     end else begin
-        valid_pipe <= {valid_pipe[IP_LATENCY-2:0], s_valid};
+        valid_pipe <= {valid_pipe[IP_LATENCY-2:0], input_accepted};
+        clean_pipe <= {clean_pipe[IP_LATENCY-2:0], input_history_clean};
+        if (input_accepted && history_fill < HISTORY_SAMPLES)
+            history_fill <= history_fill + 1'b1;
     end
 end
 
 assign m_i = saturate20(i_rounded);
 assign m_q = saturate20(q_rounded);
-assign m_valid = en && valid_pipe[IP_LATENCY-1]
+// The generated AXIS valid is authoritative.  The delayed accepted-sample tag
+// protects runtime reset/enable restarts because the IP itself has no reset.
+assign m_valid = en && clean_pipe[IP_LATENCY-1]
                && i_m_axis_data_tvalid && q_m_axis_data_tvalid;
 
 // synopsys translate_off
@@ -115,7 +137,7 @@ always @(posedge clk) begin
         end
         if ((i_m_axis_data_tvalid || q_m_axis_data_tvalid)
             && !valid_pipe[IP_LATENCY-1]) begin
-            $error("rx_decim_fir IP latency does not match C_LATENCY");
+            $error("rx_decim_fir AXIS latency does not match IP_LATENCY");
         end
     end
 end

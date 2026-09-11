@@ -55,6 +55,10 @@ def main():
         positions = np.arange(160000)*(1 + ppm*1e-6) + offset
         samples = interpolator(positions)*amplitude
         np.savetxt(work/'timing_input.txt', np.rint(np.column_stack((samples.real, samples.imag))).astype(int), fmt='%d')
+        symbols = (reference.real < 0).astype(int) + 2*(reference.imag < 0).astype(int)
+        with (work/'timing_reference.txt').open('w') as stream:
+            stream.write(f'{len(symbols)} {round(len(positions)*(1+ppm*1e-6)/5)}\n')
+            np.savetxt(stream, symbols, fmt='%d')
         run('xsim', 'tb_rx_timing_gardner', '-runall', log=name+'.log')
         output = np.loadtxt(work/'timing_output.txt', dtype=int)
         decoded = np.where(output[:,0] < 0, -1, 1) + 1j*np.where(output[:,1] < 0, -1, 1)

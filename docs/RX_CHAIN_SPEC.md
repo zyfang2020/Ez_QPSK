@@ -103,7 +103,8 @@ raw ADC DMA 路径不得因 RX demod 修改而改变：
 
 顶层锁定定义固定为：
 
-    m_lock = signal_present
+    m_lock = manager_rx_lock
+           && signal_present
            && timing_lock
            && carrier_lock
            && sync_lock
@@ -489,6 +490,12 @@ FIR 目标：
 
 I/Q FIR ready 必须同时为 1。任何不一致视为错误。
 
+生成的 FIR IP 没有 reset/ACLKEN。wrapper 必须以实际 AXIS `m_axis_data_tvalid`
+作为输出 valid 的权威来源，并在 reset 或 `en=0` 后用 accepted-sample fill
+状态使旧 FIR history 失效。当前 87 个非零 taps 在 FIR Compiler 中带 6 个
+前置零 padding，最老非零系数位于 delay 92；decim 只有在 93 个新输入样本
+覆盖有效历史后才允许输出数据。不得通过补造 valid 或删除断言掩盖丢失。
+
 ### 9.5 rx_rrc_filter
 
 职责：
@@ -523,6 +530,10 @@ RRC 固定参数：
     coefficient      = signed 18-bit Q1.17
 
 系数由 gen_rx_assets.py 生成，RTL 和 Tcl 不得重新手写另一组系数。
+
+RRC IP 同样没有 reset/ACLKEN。reset 或 `en=0` 后必须按 accepted valid
+样本重新建立 history，有效的 41 个新输入样本覆盖旧历史前不得输出
+`m_valid`。IP 必须继续正常接收新样本，不允许为 warm-up 增加 backpressure。
 
 ### 9.6 rx_agc
 
@@ -738,12 +749,29 @@ track_mode=1：
 - frequency word 有边界；
 - phase accumulator 允许自然回绕。
 
+`track_mode` 必须随输入 I/Q 一起通过 DDS tag 延迟，环路不得用当前周期的
+mode 处理 DDS pipeline 中由旧 mode 发起的样本。进入 tracking 前保留
+acquisition 得到的 frequency word，并经过短暂稳定 handoff。捕获态比例支路
+承担的稳态 phase advance 必须在 handoff 时转移到 frequency integrator，使
+窄带跟踪从实际 CFO 附近开始；模式切换不得清零 NCO 或产生未对齐的突变。
+
+若 acquisition 的残余频率与幅度已经连续满足进入条件，但归一化 Costas
+phase error 仍不满足锁定条件，不得放宽 phase 门限或提前置锁。实现必须在
+保持 acquisition 模式时，将比例支路承担的 phase advance 预转移到 frequency
+integrator，使星座离开判决轴附近的相位相关稳态；随后仍须重新满足完整的
+frequency/phase/magnitude 连续条件，才能拉高 `carrier_lock`。
+
 carrier_lock 至少检查：
 
-- frequency error 绝对值滑动平均；
-- Costas phase error 绝对值滑动平均；
+- 四次方鉴频器残余 frequency error 的绝对值滑动平均；该观测在
+  acquisition/tracking 中必须保持相同物理含义；
+- 相对星座幅度归一化的 Costas phase error 滑动平均；
 - 连续稳定 symbol 数；
 - NCO frequency word 未触及配置边界。
+
+锁定必须使用独立的进入/退出门限及连续计数形成迟滞。acquisition 只有在
+残余频率已经进入 tracking 的可靠捕获范围后才允许置锁；tracking 中不得
+把 Costas 积分步长当作独立残余频率测量。
 
 ### 9.10 rx_qpsk_slicer
 
@@ -896,6 +924,9 @@ m_valid 必须同时满足：
     sync resolver payload valid
     acquisition manager rx_lock
 
+`m_lock` 还必须由 acquisition manager 的 `rx_lock` 门控，不能在四个子锁
+首次同时为 1、但 manager 尚未进入 TRACK 的提前周期拉高。
+
 ## 10. TX 测试源修改规范
 
 修改现有 qpsk_test_gen 的 frame mode，不改变其他模式的基本用途。
@@ -985,8 +1016,8 @@ frame mode 固定输出：
 
 生成后回填：
 
-    DECIM_IP_LATENCY = 12
-    # 来源：IP/generated/qpsk_rx_decim_fir/qpsk_rx_decim_fir.xci:118，MODELPARAM_VALUE.C_LATENCY=12。
+    DECIM_IP_LATENCY = 14
+    # 来源：Sim/tb_rx_filters.v 的真实生成 IP 仿真，AXIS 输出在对应输入接受后 13 个完整时钟出现，按包含接受周期的流水约定为 14 级；XCI:118 的 C_LATENCY=12 仅为内核值。
     DECIM_OUTPUT_W = 36
     # 来源：IP/generated/qpsk_rx_decim_fir/qpsk_rx_decim_fir.xci:135，C_OUTPUT_WIDTH=36；AXIS 总线为 40 bit，payload 为 [35:0]（IP/generated/qpsk_rx_decim_fir/demo_tb/tb_qpsk_rx_decim_fir.vhd:259）。
     DECIM_OUTPUT_BINARY_POINT = 17
@@ -1035,7 +1066,8 @@ IP 必须通过 scripts/create_rx_dsp_ips.tcl 从干净工程重建。不得依�
 - impulse response 与软件系数一致；
 - I/Q latency 相同；
 - decimation 输出计数正确；
-- RRC matched response 的 symbol sampling 点 ISI 满足测试容限。
+- RRC matched response 的 symbol sampling 点 ISI 满足测试容限；
+- reset 或 `en=0` 后旧 FIR history 不得泄漏，填充有效历史后必须恢复输出。
 
 ### 13.4 Gardner
 
@@ -1049,9 +1081,13 @@ IP 必须通过 scripts/create_rx_dsp_ips.tcl 从干净工程重建。不得依�
 ### 13.5 carrier recovery
 
 - 初始 phase 覆盖 0 到 360 度；
-- CFO 覆盖 0、+/-3 kHz、+/-15 kHz、+/-35 kHz；
+- 非零 CFO 至少包含一组模 90 度不等价的初相交叉；当前固定为
+  `+/-35 kHz` 下分别验证 `0` 和 `67` 度；
+- CFO 覆盖 0、+/-3 kHz、+/-15 kHz、+/-35 kHz、+/-50 kHz；
 - 正负 correction 方向正确；
 - tracking 中加入慢 drift 不掉锁；
+- 覆盖 lock 后立即切换和延迟一个 288-symbol block 切换两种 handoff；
+- handoff 前后保持连续锁定，星座不得贴近 I/Q 判决轴；
 - 输出只允许剩余固定 90 度倍数歧义。
 
 ### 13.6 sync resolver

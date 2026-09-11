@@ -22,16 +22,24 @@ localparam integer DDS_IP_LATENCY = 6;
 // includes the required +/-50 kHz acquisition range with margin.
 localparam signed [31:0] FREQ_LIMIT = 32'sh1000_0000;
 // z^4 is block-normalized to put its largest component MSB at bit 29 before
-// the differential cross product.  A 39-bit post-product shift keeps the
-// normalized correction within the existing +/-2^22 step saturation limit.
+// the differential cross product.  The acquisition loop uses a 38-bit shift
+// for faster pull-in; the independent residual observer retains a 39-bit shift.
 localparam integer Z4_NORM_MSB      = 29;
-localparam integer ACQ_DISC_SHIFT   = 39;
+localparam integer ACQ_DISC_SHIFT   = 38;
+localparam integer RESIDUAL_DISC_SHIFT = 39;
 localparam integer ACQ_KP_SHIFT     = 10;
 localparam integer TRACK_KI_SHIFT   = 8;
 localparam integer TRACK_KP_SHIFT   = 9;
-localparam [32:0] FREQ_LOCK_MAX     = 33'd131072;
-localparam [18:0] PHASE_LOCK_MAX    = 19'd24576;
-localparam integer LOCK_COUNT       = 64;
+// Lock thresholds are deliberately separate from loop-control increments.
+// The fourth-power discriminator remains a residual-frequency observer in
+// both modes; the Costas threshold is normalized by constellation magnitude.
+localparam [32:0] FREQ_LOCK_ON_MAX  = 33'd65536;
+localparam [32:0] FREQ_LOCK_OFF_MAX = 33'd131072;
+localparam [18:0] MAG_LOCK_MIN      = 19'd4096;
+localparam integer LOCK_ON_COUNT    = 128;
+localparam integer LOCK_OFF_COUNT   = 16;
+localparam integer HANDOFF_COUNT    = 16;
+localparam integer PRELOCK_TRANSFER_COUNT = 16;
 
 reg [31:0] phase_acc;
 reg signed [31:0] frequency_word;
@@ -40,27 +48,32 @@ reg signed [31:0] prev_z4_im;
 reg have_prev_z4;
 reg [32:0] freq_error_average;
 reg [18:0] phase_error_average;
-reg [6:0] stable_symbols;
+reg [18:0] magnitude_average;
+reg [7:0] stable_symbols;
+reg [4:0] unstable_symbols;
 reg carrier_lock_reg;
+reg effective_track_mode;
+reg [4:0] handoff_symbols;
+reg [4:0] prelock_transfer_symbols;
 reg signed [17:0] m_i_reg;
 reg signed [17:0] m_q_reg;
 reg m_valid_reg;
 
 wire signed [15:0] dds_cos;
 wire signed [15:0] dds_sin;
-wire [35:0] dds_tag;
+wire [36:0] dds_tag;
 wire dds_valid;
 
 rx_dds_wrapper #(
     .PHASE_W    (32),
-    .TAG_W      (36),
+    .TAG_W      (37),
     .IP_LATENCY (DDS_IP_LATENCY)
 ) u_rx_dds_wrapper (
     .clk      (clk),
     .rst_n    (rst_n),
     .en       (en && !clear),
     .s_phase  (phase_acc),
-    .s_tag    ({s_i, s_q}),
+    .s_tag    ({effective_track_mode, s_i, s_q}),
     .s_valid  (s_valid),
     .m_cos    (dds_cos),
     .m_sin    (dds_sin),
@@ -68,6 +81,7 @@ rx_dds_wrapper #(
     .m_valid  (dds_valid)
 );
 
+wire aligned_track_mode = dds_tag[36];
 wire signed [17:0] aligned_i = $signed(dds_tag[35:18]);
 wire signed [17:0] aligned_q = $signed(dds_tag[17:0]);
 
@@ -119,6 +133,13 @@ function [18:0] abs19;
     input signed [18:0] value;
     begin
         abs19 = value[18] ? -value : value;
+    end
+endfunction
+
+function [17:0] abs18;
+    input signed [17:0] value;
+    begin
+        abs18 = value[17] ? -value : value;
     end
 endfunction
 
@@ -227,6 +248,8 @@ wire signed [63:0] z_cross_a = z4_im * prev_z4_re;
 wire signed [63:0] z_cross_b = z4_re * prev_z4_im;
 wire signed [64:0] frequency_discriminator = $signed({z_cross_a[63], z_cross_a})
                                            - $signed({z_cross_b[63], z_cross_b});
+wire signed [32:0] residual_frequency_error = saturate_acq_step(
+                                      frequency_discriminator >>> RESIDUAL_DISC_SHIFT);
 wire signed [32:0] acq_frequency_step = saturate_acq_step(
                                       frequency_discriminator >>> ACQ_DISC_SHIFT);
 
@@ -236,8 +259,9 @@ wire signed [18:0] costas_error = (rot_i[17] ? -$signed({rot_q[17], rot_q})
                                                :  $signed({rot_i[17], rot_i}));
 wire signed [32:0] costas_error_ext = $signed({{14{costas_error[18]}}, costas_error});
 wire signed [32:0] tracking_frequency_step = $signed(costas_error) >>> TRACK_KI_SHIFT;
-wire signed [32:0] selected_frequency_step = track_mode ? tracking_frequency_step
-                                                         : acq_frequency_step;
+wire signed [32:0] selected_frequency_step = aligned_track_mode
+                                               ? tracking_frequency_step
+                                               : acq_frequency_step;
 wire signed [33:0] frequency_candidate = $signed({frequency_word[31], frequency_word})
                                        + $signed({selected_frequency_step[32], selected_frequency_step});
 wire signed [31:0] frequency_next = saturate_frequency(frequency_candidate);
@@ -245,9 +269,22 @@ wire signed [31:0] frequency_next = saturate_frequency(frequency_candidate);
 // satisfy the phase-lock metric before the manager switches to tracking.
 // Extend before shifting: a Verilog shift retains the left operand width, so
 // shifting the original 19-bit error would discard high bits and can flip sign.
-wire signed [32:0] phase_loop_correction = track_mode
-                                          ? (costas_error_ext <<< TRACK_KP_SHIFT)
-                                          : (costas_error_ext <<< ACQ_KP_SHIFT);
+wire signed [32:0] acquisition_phase_correction =
+                                          costas_error_ext <<< ACQ_KP_SHIFT;
+wire signed [32:0] tracking_phase_correction =
+                                          costas_error_ext <<< TRACK_KP_SHIFT;
+wire signed [32:0] phase_loop_correction = aligned_track_mode
+                                          ? tracking_phase_correction
+                                          : acquisition_phase_correction;
+// Acquisition can carry a steady residual frequency in its proportional
+// correction.  Transfer that complete advance into the integrator before
+// entering tracking so the narrow loop starts near the physical CFO.
+wire signed [33:0] frequency_handoff_candidate =
+                         $signed({frequency_next[31], frequency_next})
+                       + $signed({acquisition_phase_correction[32],
+                                  acquisition_phase_correction});
+wire signed [31:0] frequency_handoff_next =
+                                          saturate_frequency(frequency_handoff_candidate);
 wire signed [32:0] input_phase_advance = s_valid
                                         ? $signed({frequency_word[31], frequency_word})
                                         : 33'sd0;
@@ -255,10 +292,36 @@ wire signed [32:0] total_phase_advance = input_phase_advance
                                         + (dds_valid ? phase_loop_correction : 33'sd0);
 wire signed [32:0] phase_acc_extended = $signed({1'b0, phase_acc});
 wire signed [32:0] phase_acc_next = phase_acc_extended + total_phase_advance;
-wire [32:0] selected_freq_abs = abs33(selected_frequency_step);
+wire [32:0] residual_freq_abs = abs33(residual_frequency_error);
 wire [18:0] costas_abs = abs19(costas_error);
+wire [17:0] rot_i_abs = abs18(rot_i);
+wire [17:0] rot_q_abs = abs18(rot_q);
+wire [18:0] constellation_magnitude = {1'b0, rot_i_abs}
+                                         + {1'b0, rot_q_abs};
 wire frequency_at_limit = (frequency_word >= FREQ_LIMIT)
                        || (frequency_word <= -FREQ_LIMIT);
+wire [20:0] phase_lock_off_scaled = {2'b0, phase_error_average} << 2;
+wire [20:0] magnitude_lock_off_scaled = {2'b0, magnitude_average}
+                                            + ({2'b0, magnitude_average} << 1);
+wire lock_on_good = (freq_error_average <= FREQ_LOCK_ON_MAX)
+                 && (phase_lock_off_scaled <= magnitude_lock_off_scaled)
+                 && (magnitude_average >= MAG_LOCK_MIN)
+                 && !frequency_at_limit;
+wire lock_hold_good = (freq_error_average <= FREQ_LOCK_OFF_MAX)
+                   && (phase_lock_off_scaled <= magnitude_lock_off_scaled)
+                   && (magnitude_average >= MAG_LOCK_MIN)
+                   && !frequency_at_limit;
+// The acquisition proportional path can exactly cancel a residual CFO while
+// holding the constellation near a decision axis.  In that state the residual
+// observer is quiet but the phase condition correctly prevents carrier_lock.
+// Fold the proportional phase advance into the frequency integrator before
+// lock so acquisition can leave that phase-dependent equilibrium.
+wire prelock_transfer_good = !track_mode
+                          && !aligned_track_mode
+                          && (freq_error_average <= FREQ_LOCK_ON_MAX)
+                          && (phase_lock_off_scaled > magnitude_lock_off_scaled)
+                          && (magnitude_average >= MAG_LOCK_MIN)
+                          && !frequency_at_limit;
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -269,8 +332,13 @@ always @(posedge clk or negedge rst_n) begin
         have_prev_z4       <= 1'b0;
         freq_error_average <= 33'd0;
         phase_error_average <= 19'd0;
-        stable_symbols     <= 7'd0;
+        magnitude_average  <= 19'd0;
+        stable_symbols     <= 8'd0;
+        unstable_symbols   <= 5'd0;
         carrier_lock_reg   <= 1'b0;
+        effective_track_mode <= 1'b0;
+        handoff_symbols    <= 5'd0;
+        prelock_transfer_symbols <= 5'd0;
         m_i_reg            <= 18'sd0;
         m_q_reg            <= 18'sd0;
         m_valid_reg        <= 1'b0;
@@ -282,13 +350,26 @@ always @(posedge clk or negedge rst_n) begin
         have_prev_z4       <= 1'b0;
         freq_error_average <= 33'd0;
         phase_error_average <= 19'd0;
-        stable_symbols     <= 7'd0;
+        magnitude_average  <= 19'd0;
+        stable_symbols     <= 8'd0;
+        unstable_symbols   <= 5'd0;
         carrier_lock_reg   <= 1'b0;
+        effective_track_mode <= 1'b0;
+        handoff_symbols    <= 5'd0;
+        prelock_transfer_symbols <= 5'd0;
         m_i_reg            <= 18'sd0;
         m_q_reg            <= 18'sd0;
         m_valid_reg        <= 1'b0;
     end else begin
         m_valid_reg <= 1'b0;
+
+        // Returning to acquisition never clears the accumulated frequency.
+        // Mode is carried in the DDS tag, so already launched samples finish
+        // with the coefficients that were active when they entered the DDS.
+        if (!track_mode) begin
+            effective_track_mode <= 1'b0;
+            handoff_symbols <= 5'd0;
+        end
 
         // The frequency word advances when a new symbol is launched into the
         // DDS.  The phase-loop correction is generated DDS_IP_LATENCY clocks
@@ -310,23 +391,62 @@ always @(posedge clk or negedge rst_n) begin
                 frequency_word <= frequency_next;
                 freq_error_average <= freq_error_average
                                     - (freq_error_average >>> 5)
-                                    + (selected_freq_abs >>> 5);
+                                    + (residual_freq_abs >>> 5);
                 phase_error_average <= phase_error_average
                                      - (phase_error_average >>> 5)
                                      + (costas_abs >>> 5);
+                magnitude_average <= magnitude_average
+                                   - (magnitude_average >>> 5)
+                                   + (constellation_magnitude >>> 5);
 
-                if ((freq_error_average <= FREQ_LOCK_MAX)
-                 && (phase_error_average <= PHASE_LOCK_MAX)
-                 && !frequency_at_limit) begin
-                    if (stable_symbols < LOCK_COUNT) begin
-                        stable_symbols <= stable_symbols + 1'b1;
+                if (!carrier_lock_reg) begin
+                    unstable_symbols <= 5'd0;
+                    if (lock_on_good) begin
+                        if (stable_symbols < LOCK_ON_COUNT) begin
+                            stable_symbols <= stable_symbols + 1'b1;
+                        end
+                        if (stable_symbols == LOCK_ON_COUNT - 1) begin
+                            carrier_lock_reg <= 1'b1;
+                        end
+                    end else begin
+                        stable_symbols <= 8'd0;
                     end
-                    if (stable_symbols == LOCK_COUNT - 1) begin
-                        carrier_lock_reg <= 1'b1;
+                end else if (lock_hold_good) begin
+                    unstable_symbols <= 5'd0;
+                end else begin
+                    if (unstable_symbols < LOCK_OFF_COUNT)
+                        unstable_symbols <= unstable_symbols + 1'b1;
+                    if (unstable_symbols == LOCK_OFF_COUNT - 1) begin
+                        carrier_lock_reg <= 1'b0;
+                        stable_symbols <= 8'd0;
+                    end
+                end
+
+                if (prelock_transfer_good) begin
+                    if (prelock_transfer_symbols < PRELOCK_TRANSFER_COUNT)
+                        prelock_transfer_symbols <= prelock_transfer_symbols + 1'b1;
+                    if (prelock_transfer_symbols == PRELOCK_TRANSFER_COUNT - 1) begin
+                        prelock_transfer_symbols <= 5'd0;
+                        frequency_word <= frequency_handoff_next;
                     end
                 end else begin
-                    stable_symbols   <= 7'd0;
-                    carrier_lock_reg <= 1'b0;
+                    prelock_transfer_symbols <= 5'd0;
+                end
+
+                // Keep the wide acquisition loop active for a short, stable
+                // handoff interval.  This eliminates the abrupt controller
+                // change immediately after carrier_lock rises.
+                if (track_mode && !effective_track_mode) begin
+                    if (carrier_lock_reg && lock_on_good) begin
+                        if (handoff_symbols < HANDOFF_COUNT)
+                            handoff_symbols <= handoff_symbols + 1'b1;
+                        if (handoff_symbols == HANDOFF_COUNT - 1) begin
+                            effective_track_mode <= 1'b1;
+                            frequency_word <= frequency_handoff_next;
+                        end
+                    end else begin
+                        handoff_symbols <= 5'd0;
+                    end
                 end
             end else begin
                 have_prev_z4 <= 1'b1;
