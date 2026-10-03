@@ -243,3 +243,106 @@ OOM。入口现以 `xelab --mt off` 限制 elaboration 内存，并对 XSim 使�
 同一快照重试一次并保留 `*_attempt1.log`。该重试不会覆盖 RTL/TB 失败。
 
 以上仍不替代真实 FIR 的约 6 小时端到端单例、综合实现和板级验收。
+
+## I 系列顶层集成回归（2026-09-11）
+
+I1--I3 已把当前 RX 链接入板级顶层和 Vivado 工程，同时保持原始 ADC raw
+DMA 支路不变。根工程结构审计确认：`sources_1` 包含 13 个 RX RTL 和 3 个
+RX IP，旧 `qpsk_rx_fixed_demod.v`、旧 DDC/DDS IP 与 J11 debug 约束均不再
+进入工程；BD module reference 已暴露 `rx_sym/rx_valid/rx_lock/rx_sync`，ILA
+为 6 路 probe，且旧 `rx_demod_bit/rx_demod_lock/rx_demod_sym_ser/tx_mod_sym_ser`
+端口均已删除。
+
+本轮验证结果：
+
+- clean rebuild 工程 `artifacts/i_series_rebuild/r4/Ez_QPSK.xpr` 成功；RX source、
+  IP、BD 和 ILA 结构审计通过；顶层无板回环 XSim 通过，DMA 接口连续检查
+  `beat=512`。
+- 根工程 `scripts/check_rx_integration.tcl` 的相同结构审计和顶层回环 XSim
+  均通过，证明迁移后的实际 `Ez_QPSK.xpr` 与 clean rebuild 结果一致。
+- 根工程综合完成，0 error、0 critical warning、0 black box。实现和路由完成，
+  route DRC 为 0 error，`write_bitstream` 成功；旧 BD 端口、过期 XPR file block
+  和未刷新的 wrapper 不再阻断 bitgen。
+- 快速 FIR 的 `end2end_ideal` 回归通过：比较 24727 个锁后 payload symbol，
+  0 error，162 个 sync，0 个未确认块；证据为
+  `artifacts/rx_chain_regression/20260911_204923_101502/summary.json`。
+- 公共 ILA probe CSV 解码冒烟测试通过，证据为
+  `artifacts/i_series_rebuild/public_rx_probe_smoke.csv`。
+
+完整硬件产物尚未发布。实现后的 setup slack 为 **-45.114 ns**，hold slack
+为 **+0.048 ns**；`run_external_rx_bitstream.tcl` 因此在复制 bitstream 到发布
+目录前按预期返回失败；发布目录中已有的旧同名 bitstream 保持原时间戳，不能
+当作本轮产物。最差路径位于 `rx_carrier_recovery` 的每拍状态反馈和
+大位宽组合运算，不能用基于 2 Msym/s 输出速率的 multicycle 约束掩盖，因为
+该状态及 DDS tag 在 100 MHz 下每拍更新。后续需要对 carrier recovery 做
+流水化或等价结构重构，并在 WNS >= 0 后重新生成可用于上板的产物；这属于
+I 系列集成完成后的实现时序阻断项。
+
+## 100 MHz 时序优化（2026-09-12）
+
+I 系列遗留的实现时序阻断已经解除。优化保持 RX 模块端口、定点算法与
+acquisition/handoff 语义不变，主要把原先单拍完成的大位宽 DSP 运算拆成
+valid/tag 对齐的固定流水，并逐轮依据 routed timing report 移动瓶颈：
+
+| 版本 | setup WNS | hold WHS | 当轮最差路径位置 |
+| --- | ---: | ---: | --- |
+| I 系列初始实现 | -45.114 ns | +0.048 ns | carrier recovery 状态反馈/大位宽组合链 |
+| carrier 14 级数学流水 | -40.058 ns | +0.036 ns | Gardner/Farrow 插值链 |
+| Farrow Horner 流水 | -11.664 ns | +0.041 ns | Gardner TED/interval 更新 |
+| Gardner 6 级反馈流水 | -11.238 ns | +0.051 ns | RRC 到 AGC 功率/增益路径 |
+| AGC 数据与 5 级反馈流水 | -8.900 ns | +0.042 ns | Farrow 末级 `/1536` |
+| Farrow 精确 shift + reciprocal `/3` | **+0.178 ns** | **+0.050 ns** | 无 setup/hold violation |
+
+当前固定延迟为：AGC `s_valid -> m_valid` 2 clocks；Farrow 11 clocks；Gardner
+symbol 输出时点不变、TED/PI 反馈延后 6 级；carrier 在 6-clock DDS 后再走
+14 级数学流水，即 `s_valid -> m_valid` 20 clocks。Farrow 末级变换保持逐值
+精确等价：`floor((abs(x)+768)/1536) = floor(((abs(x)+768)>>9)/3)`，没有用
+近似倒数改变舍入结果。
+
+最终回归与实现证据：
+
+- carrier 全矩阵 22/22 通过，每例固定象限后连续检查 21000 个 symbol；证据为
+  `artifacts/rx_chain_regression/20260911_232345_774137/summary.json`。
+- 最新 Farrow/Gardner 回归 6/6 通过；证据为
+  `artifacts/rx_chain_regression/20260912_113705_011164/summary.json`。
+- 最新快速 FIR `end2end_ideal` 比较 24727 个锁后 payload symbol，0 error、
+  162 个 sync、0 个未确认块；证据为
+  `artifacts/rx_chain_regression/20260912_113822_985713/summary.json`。
+- `scripts/check_rx_integration.tcl` 的 RX source/IP、BD、ILA 与 legacy cleanup
+  审计通过；顶层无板回环 XSim 通过，DMA 连续检查 `beat=512`。
+- Vivado 2020.2 synthesis 为 0 error、0 critical warning，使用 91 个 DSP48E1；
+  route 为 0 failed nets，精确 sign-off setup/hold slack 分别为
+  **+0.178 ns / +0.050 ns**，满足 100 MHz 验收条件。
+- `loopback_prbs` bitgen 成功并通过发布前时序复查；本轮产物为
+  `artifacts/loopback_prbs/Ez_QPSK_loopback_prbs.bit` 和同目录 `.ltx`。
+
+当前 setup 裕量只有 0.178 ns。后续任何 RTL、约束或 ILA probe 变化都必须
+重新跑 implementation，不能沿用本次通过结论。
+
+## AX7020 J11 示波器数字对比输出（2026-09-12）
+
+为便于在硬件 IO 上直接比较 TX 与 RX 判决结果，AX7020 profile 新增两路
+串行输出：`scope_tx_bit` 映射到 J11 PIN3 / FPGA F17，`scope_rx_bit` 映射到
+J11 PIN4 / FPGA F16。每个 QPSK 符号按 `sym[1] -> sym[0]`（MSB first）输出；
+固定 100 MHz / 2 Msym/s 下每位保持 25 clocks（250 ns），连续码率为
+4 Mbit/s NRZ。RX 的捕获、同步和流水延迟仍然存在，没有 `rx_valid` 时保持
+上一位；波形比较时应先等待 lock/payload，并对齐固定水平时差。
+
+本轮验证结果：
+
+- 根工程 RX source/IP、BD、ILA、scope port 和 legacy cleanup 审计通过；
+  顶层无板回环 XSim 通过，DMA 连续检查 `beat=512`；独立 scope reference model
+  同时覆盖 TX/RX 的 MSB-first 位序、25-clock 位宽和第二位切换。
+- `loopback_prbs` 重新完成 synthesis、place、route 和 bitgen；路由为
+  0 failed nets，最终 setup/hold slack 为 **+0.181 ns / +0.042 ns**。
+- 路由后脚本直接读取顶层 port 属性，确认 `scope_tx_bit -> F17`、
+  `scope_rx_bit -> F16`；IO 报告为
+  `Ez_QPSK.runs/impl_1/io_loopback_prbs_bitstream.rpt`。
+- 可上板产物已更新为
+  `artifacts/loopback_prbs/Ez_QPSK_loopback_prbs.bit` 及同目录 `.ltx`；本轮只完成
+  生成和验证，未自动下载到板卡。
+
+上述外引只对已核对的 AX7020 profile 启用。`second_zynq/new_interface_rx`
+继续禁用该 XDC 并删除 scope BD 外部端口，直到新板普通 IO 与 Bank VCCO 被确认。
+上板前还需核对 J11 PIN3/PIN4 和 Bank VCCO=3.3 V，使用高阻探头和板上 GND，
+不得向 FPGA 输出脚外灌电压。

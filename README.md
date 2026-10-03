@@ -39,7 +39,7 @@
 - RX 原始采样链路：
   `AD9215 -> ad9215_capture -> stream_async_fifo -> stream_pkt_gen -> axis_to_dma_pkt -> AXI DMA S2MM -> PS DDR`
 - RX 在线解调支路：
-  `ad9215_capture -> qpsk_rx_fixed_demod -> rx_demod_sym/valid/lock`
+  `ad9215_capture -> qpsk_rx_demod -> rx_sym/valid/lock/sync`
 
 在线解调支路并联在 ADC capture 后，不替代原始 ADC 样本 DMA 搬运；后续仍可用离线脚本交叉验证在线判决。
 
@@ -55,16 +55,22 @@
 - 主顶层：`RTL/top/pl_comm_top.v`
   - 支持 TX/RX 独立使能。
   - `tx_en=0` 时 DAC 输出回零。
-  - ADC capture 后并联 `qpsk_rx_fixed_demod`，输出 demod symbol/valid/lock。
+  - ADC capture 后并联当前 `qpsk_rx_demod`，输出 symbol/valid/lock/sync。
 - 固定配置封装：`RTL/top/pl_comm_top_fixed_cfg.v`
   - 用于仿真、bitstream profile 和板级 bring-up。
-  - 导出 `rx_demod_bit`、`rx_demod_lock` 到 J11 debug 管脚。
-  - 导出 `rx_demod_dbg_bus[95:0]` 给 ILA，用于观察 lock score、I/Q、timing phase、phase bin、NCO correction、raw ADC 等。
+  - 向 BD/ILA 直接导出 `rx_sym[1:0]`、`rx_valid`、`rx_lock`、`rx_sync` 公共接口。
+  - 原私有 `rx_demod_dbg_bus[95:0]` 已退出当前基线；AX7020 profile 仅保留两路新的示波器对比输出。
+
+AX7020 的示波器输出：
+
+- J11 PIN3 / FPGA F17：`scope_tx_bit`，TX 符号串行码流。
+- J11 PIN4 / FPGA F16：`scope_rx_bit`，RX 有效 payload 符号串行码流。
+- 位序固定为 `sym[1] -> sym[0]`（MSB first）。在 100 MHz / 2 Msym/s 工作点下，每位保持 25 clocks（250 ns），连续数据为 4 Mbit/s NRZ。RX 链存在固定延迟，且没有 `rx_valid` 时保持上一位，因此应在锁定后的 payload 区间比较，并在示波器上补偿横向时延。
+- 新 HS 接口板尚无已确认的普通 IO 映射，`new_interface_rx` profile 不外引这两路信号。
 
 常用 profile：
 
-- `loopback`：本地 Gray 循环 TX/RX 回环。
-- `loopback_prbs`：本地 PRBS7 随机符号 TX/RX 回环压力测试。
+- `loopback` / `loopback_prbs`：本地固定帧 TX/RX 回环；帧格式为 32-symbol sync + 256-symbol PRBS7 payload。
 - `external_rx`：关闭本地 TX，只保留外部 ADC 输入和 RX demod。
 - `original_tx_prbs` / `original_tx_gray`：板 A 原 AX7020 风格接口 TX-only 镜像。
 - `new_interface_rx`：板 B 新 HS 接口 RX 镜像。
@@ -81,23 +87,31 @@
 - `RTL/buffer/`：跨时钟域缓冲模块。
 - `RTL/utils/`：复位同步、分包等公共模块。
 - `Sim/`：testbench 与仿真说明，详见 `Sim/README.md`。
-- `Constraints/`：时钟、IO、debug 管脚约束。
+- `Constraints/`：时钟、板级 IO 和示波器输出约束。
 - `Tool/`：离线处理、ILA CSV 解码和分析工具，详见 `Tool/README.md`。
 - `sw/`：PS 端或配套软件源码。
 - `scripts/`：Vivado/Vitis/板级自动化脚本，详见 `scripts/README.md`。
+- `IP/`：RX DDS/FIR 的系数与 XCI 定义，是当前综合/仿真的工程输入，不应按缓存删除。
 - `artifacts/`：脚本生成或归档的阶段性硬件产物，例如 `external_rx/`、`loopback_prbs/`、`original_tx_prbs/`、`new_interface_rx/`、`xsa/`。这些产物主要用于实验复现和板级验证，通常不作为源码基线提交。
+- `Vitis_WS/`：Vitis/PS/DMA 调试工作区；PL 构建不依赖它，但复用 GUI Debug、ELF 和 BSP 时应保留。
+- `ReferenceDoc/`：板卡、接口或器件参考资料，不参与当前 Vivado 构建。
+- `Ez_QPSK.xpr` 与 `Ez_QPSK.srcs/`：当前可直接打开的 Vivado 工程及其 BD/IP 源快照；要保持 GUI 直接可用时必须保留。
+- `Ez_QPSK.gen/` 与 `Ez_QPSK.runs/`：当前 BD/IP 输出产品和综合实现结果；可从脚本重建，但保留后可在 GUI 中继续查看当前设计、时序和 bitstream run。
+- `Ez_QPSK.cache/`、`Ez_QPSK.hw/`、`Ez_QPSK.ip_user_files/`、`Ez_QPSK.sim/`、`xsim.dir/`、`.Xil/`：Vivado/XSim 缓存、会话和临时输出；关闭相关进程后可安全清理，后续使用时会按需重建。
+- `.claude/`、`.codex/`、`.tmp-xsct/`：本机自动化工具或临时状态，不属于 FPGA 设计输入。
 - `AGENTS.md`：给 AI/自动化协作者使用的项目上下文、避坑记录和命令行经验。
 - `RECORD.md`：阶段性仿真、实现、硬件 bring-up 和文档整理时间线。
 
 ### 2.5 仿真入口
 
-常用仿真脚本放在 `scripts/`，testbench 说明放在 `Sim/README.md`。阶段 2 重点回归通常包括：
+当前 RX 主回归入口为：
 
-- `run_qpsk_rx_demod_loopback_sim.tcl`
-- `run_qpsk_rx_demod_random_external*_sim.tcl`
-- `run_pl_comm_top_external_rx*_sim.tcl`
+```powershell
+python Tool/python/check_rx_chain.py --quick
+python Tool/python/check_rx_chain.py --tests end2end --fast-fir
+```
 
-这些脚本会扫描仿真日志中的 `[PASS]` / `[FAIL]` 标记并返回对应退出码，适合批处理回归。
+旧 `run_qpsk_rx_demod_*` / `run_pl_comm_top_external_rx_*` Tcl 文件名仅作为兼容入口保留，内部转到同一套新端到端回归。完整场景和判据见 `Sim/README.md`。
 
 ### 2.6 使用注意事项
 
@@ -105,6 +119,7 @@
 - 真实外部输入调试建议先跑 `SignalOnly`，确认 ADC span/RMS 和频谱能量确实来自外部 QPSK 输入，再跑完整 demod lock/valid 检查。
 - 本地模拟回环链路可能接近 ADC 满量程；若后续出现削顶或 ADC span 过大，应先降低模拟增益或发射幅度，再判断 demod RTL。
 - 两块板同时接 JTAG 时，不能只靠 Digilent cable serial 判断板卡身份；优先用 FPGA DNA、实物连接和显式 `-target`。
+- 使用 J11 示波器输出前，先核对实物 PIN3/PIN4 与 Bank VCCO=3.3 V；示波器使用高阻探头并把地夹接到板上 GND，禁止向这两个 FPGA 输出脚外灌电压。
 - 新板非 HS 的 `clk_50M`、reset、debug 等管脚若要正式使用，需要另行确认约束和 Bank VCCO。
 - 根 README 面向项目用户；脚本细节放在 `scripts/README.md`；调试时间线放在 `RECORD.md`；AI 接力规则和避坑经验放在 `AGENTS.md`。
 
@@ -122,6 +137,9 @@
 ### 2.8 Vivado 工程恢复
 
 当前仓库以源码、约束、脚本和文档作为可复现基线；Vivado 生成目录、bitstream、XSA、Vitis 工作区不作为日常源码基线。
+
+当前本机根工程已由构建脚本刷新，可直接使用 Vivado 2020.2 GUI 打开
+`D:\Project\ProjectVivado\Ez_QPSK\Ez_QPSK.xpr`。不要在 batch 仿真、综合或实现脚本仍在运行时同时从 GUI 保存同一工程，以免并发写入工程文件。
 
 从干净源码恢复 Vivado 工程：
 

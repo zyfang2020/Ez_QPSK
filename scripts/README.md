@@ -31,26 +31,11 @@
 ### 2. 本地仿真回归
 
 ```powershell
-& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_qpsk_rx_demod_loopback_sim.tcl
-& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_qpsk_rx_demod_random_external_sim.tcl
-& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_pl_comm_top_external_rx_sim.tcl
+python Tool/python/check_rx_chain.py --quick
+python Tool/python/check_rx_chain.py --tests end2end --fast-fir
 ```
 
-常用仿真脚本分组：
-
-- TX 基线：`run_qpsk_tx_single_dac_sim.tcl`
-- RX 本地回环：`run_qpsk_rx_demod_loopback_sim.tcl`
-- RX 扰动/漂移：`run_qpsk_rx_demod_impairments_sim.tcl`、`run_qpsk_rx_demod_external_drift_sim.tcl`
-- RX 随机外部输入：`run_qpsk_rx_demod_random_external_sim.tcl`
-- RX 随机外部输入负频偏：`run_qpsk_rx_demod_random_external_neg_sim.tcl`
-- RX 随机外部输入宽频偏：`run_qpsk_rx_demod_random_external_wide_sim.tcl`、`run_qpsk_rx_demod_random_external_wide_neg_sim.tcl`
-- RX 随机外部输入锁后漂移：`run_qpsk_rx_demod_random_external_drift_sim.tcl`、`run_qpsk_rx_demod_random_external_drift_neg_sim.tcl`
-- RX 信号延迟出现/重捕获：`run_qpsk_rx_demod_late_start_sim.tcl`
-- 顶层 external RX：`run_pl_comm_top_external_rx_sim.tcl`、`run_pl_comm_top_external_rx_neg_sim.tcl`
-- 顶层 external RX 宽频偏：`run_pl_comm_top_external_rx_wide_sim.tcl`、`run_pl_comm_top_external_rx_wide_neg_sim.tcl`
-- 顶层 external RX 锁后漂移：`run_pl_comm_top_external_rx_drift_sim.tcl`、`run_pl_comm_top_external_rx_drift_neg_sim.tcl`
-
-这些脚本会检查 testbench 日志中的 `[PASS]` / `[FAIL]` 标记；失败时返回非零退出码。
+`check_rx_chain.py` 是当前 RX_CHAIN_TASKS 的主入口，场景、判据和真实 FIR/快速 FIR 边界见 `Sim/README.md`。旧 `run_qpsk_rx_demod_*` 与 `run_pl_comm_top_external_rx_*` 文件名保留为兼容包装，统一调用新端到端回归，不再把旧 `qpsk_rx_fixed_demod` 加入 XPR。TX 基线仍可用 `run_qpsk_tx_single_dac_sim.tcl`。
 
 ### 3. 生成上板镜像
 
@@ -68,13 +53,21 @@
 
 主要产物目录：
 
-- `artifacts/loopback/`：本地 Gray loopback 镜像。
-- `artifacts/loopback_prbs/`：本地 PRBS loopback 压力测试镜像。
+- `artifacts/loopback/` / `artifacts/loopback_prbs/`：本地 32-symbol sync + 256-symbol PRBS7 固定帧 loopback 镜像。
 - `artifacts/external_rx/`：单板 external RX 镜像。
 - `artifacts/original_tx_prbs/`：板 A 原 AX7020 风格接口 PRBS TX-only 镜像。
 - `artifacts/original_tx_gray/`：板 A 原 AX7020 风格接口 Gray TX-only 镜像。
 - `artifacts/new_interface_rx/`：板 B 新 HS 接口 RX 镜像。
 - `artifacts/xsa/`：导出的 XSA / 带 bitstream XSA。
+
+AX7020 profile 的 bitstream 会同时外引两路便于示波器比较的串行码流：
+
+- J11 PIN3 / F17：`scope_tx_bit`，TX QPSK 符号按 `sym[1] -> sym[0]` 输出。
+- J11 PIN4 / F16：`scope_rx_bit`，RX 有效 payload 符号按相同位序输出。
+
+固定 100 MHz / 2 Msym/s 下，每位保持 25 clocks（250 ns），连续数据为 4 Mbit/s NRZ，不是单个时钟周期的窄脉冲。双通道测量时先在 RX 锁定后的 payload 区间找相同位形，再补偿 TX 到 RX 的固定横向延迟。`external_rx` 下 TX 路恒为 0，`original_tx_*` 下 RX 路恒为 0；要在同一块板上直接对比应使用 `loopback` / `loopback_prbs`。`new_interface_rx` 不外引这两路信号，因为新板普通 IO 与 Bank VCCO 尚未确认。
+
+上电或烧录前先核对 J11 PIN3/PIN4 和 3.3 V Bank VCCO；只用高阻示波器探头观察 FPGA 输出，不要从外部信号源驱动这些管脚。
 
 当前板卡指纹：
 
@@ -144,10 +137,11 @@ powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mo
 ## 脚本分组
 
 - 仿真：`run_qpsk_*_sim.tcl`、`run_pl_comm_top_external_rx*_sim.tcl`
-- 综合/实现：`run_synth_check.tcl`、`run_impl_check.tcl`
-- 模式/约束切换：`set_qpsk_rx_board_mode.tcl`、`select_qpsk_board_io_constraints.tcl`
+- 集成/综合/实现：`check_rx_integration.tcl`、`run_synth_check.tcl`、`run_impl_check.tcl`
+- 模式/约束切换：`set_qpsk_rx_board_mode.tcl`、`select_qpsk_board_io_constraints.tcl`（AX7020 时同步启用 J11 scope XDC）
 - bitstream：`run_external_rx_bitstream.tcl`、`run_original_interface_tx_bitstream.tcl`、`run_new_interface_rx_bitstream.tcl`
 - 烧录/抓取：`program_bitstream.tcl`、`program_external_rx_bitstream.tcl`、`capture_external_rx_ila.tcl`
 - 板级检查：`check_external_rx_board.ps1`、`wait_external_rx_signal.ps1`、`run_two_board_external_link.ps1`
 - PS/XSA/Vitis：`init_ps7_fclk.tcl`、`download_ps_app.tcl`、`export_current_xsa.tcl`、`test_vitis_xsa_build.tcl`
 - 工程恢复：`rebuild_project_current.tcl`
+- RX 源/IP 基线：`add_rx_chain_sources.tcl`（加入当前 13 个 RX RTL 和 3 个生成 IP，并移除旧解调器/XCI/J11 引用）

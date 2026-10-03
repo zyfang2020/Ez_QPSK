@@ -14,7 +14,7 @@ module pl_comm_top_fixed_cfg #(
     parameter integer PKT_LEN = 100000,
     parameter integer FIXED_TX_EN = 1,
     parameter integer FIXED_RX_EN = 1,
-    parameter integer FIXED_QPSK_MODE_SEL = 0
+    parameter integer FIXED_QPSK_MODE_SEL = 2
 ) (
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk_io" *)
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk_io CLK" *)
@@ -39,23 +39,17 @@ module pl_comm_top_fixed_cfg #(
     input  wire                      m_axis_rx_tready,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_rx TLAST" *)
     output wire                      m_axis_rx_tlast,
-    output wire                      rx_demod_bit,
-    output wire                      rx_demod_lock,
-    output wire [95:0]               rx_demod_dbg_bus
+    output wire [1:0]                rx_sym,
+    output wire                      rx_valid,
+    output wire                      rx_lock,
+    output wire                      rx_sync,
+    output wire                      scope_tx_bit,
+    output wire                      scope_rx_bit
 );
 
     localparam [1:0] TX_MODE_SEL_FIXED   = 2'd0;
     localparam [1:0] QPSK_MODE_SEL_FIXED = FIXED_QPSK_MODE_SEL[1:0];
     localparam [1:0] QPSK_CFG_SYM_FIXED  = 2'b00;
-
-    (* keep = "true", mark_debug = "true" *) wire [1:0] rx_demod_sym_dbg;
-    (* keep = "true", mark_debug = "true" *) wire       rx_demod_valid_dbg;
-    (* keep = "true", mark_debug = "true" *) wire       rx_demod_lock_dbg;
-    (* keep = "true", mark_debug = "true" *) wire [95:0] rx_demod_dbg_bus_dbg;
-
-    assign rx_demod_bit  = rx_demod_sym_dbg[0];
-    assign rx_demod_lock = rx_demod_lock_dbg;
-    assign rx_demod_dbg_bus = rx_demod_dbg_bus_dbg;
 
     pl_comm_top #(
         .ADC_DW(ADC_DW),
@@ -83,10 +77,12 @@ module pl_comm_top_fixed_cfg #(
         .qpsk_sym_data(2'b00),
         .qpsk_sym_valid(1'b0),
         .qpsk_sym_ready(),
-        .rx_demod_sym(rx_demod_sym_dbg),
-        .rx_demod_valid(rx_demod_valid_dbg),
-        .rx_demod_lock(rx_demod_lock_dbg),
-        .rx_demod_dbg_bus(rx_demod_dbg_bus_dbg),
+        .rx_sym(rx_sym),
+        .rx_valid(rx_valid),
+        .rx_lock(rx_lock),
+        .rx_sync(rx_sync),
+        .scope_tx_bit(scope_tx_bit),
+        .scope_rx_bit(scope_rx_bit),
         .m_axis_rx_tdata(m_axis_rx_tdata),
         .m_axis_rx_tkeep(m_axis_rx_tkeep),
         .m_axis_rx_tvalid(m_axis_rx_tvalid),

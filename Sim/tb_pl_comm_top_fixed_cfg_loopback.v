@@ -35,6 +35,8 @@ wire [((RX_DW+7)/8)-1:0]  m_axis_rx_tkeep;
 wire                      m_axis_rx_tvalid;
 reg                       m_axis_rx_tready;
 wire                      m_axis_rx_tlast;
+wire                      scope_tx_bit;
+wire                      scope_rx_bit;
 
 reg [1:0]                 rst_sync_adc;
 reg [1:0]                 rst_sync_axi;
@@ -55,6 +57,18 @@ reg [RX_DW-1:0]           axis_hold_data;
 reg                       axis_hold_last;
 reg [ADC_DW-1:0]          expected_sample;
 reg                       sample_changed;
+reg                       expected_scope_tx_bit;
+reg                       expected_scope_rx_bit;
+reg [1:0]                 expected_scope_tx_sym;
+reg [1:0]                 expected_scope_rx_sym;
+reg [4:0]                 expected_scope_tx_count;
+reg [4:0]                 expected_scope_rx_count;
+reg                       expected_scope_tx_active;
+reg                       expected_scope_rx_active;
+reg                       previous_scope_tx_bit;
+integer                   scope_tx_change_cnt;
+integer                   scope_tx_second_bit_diff_cnt;
+integer                   scope_rx_second_bit_diff_cnt;
 
 assign tb_rst_n_adc = rst_sync_adc[1];
 assign tb_rst_n_axi = rst_sync_axi[1];
@@ -94,8 +108,117 @@ pl_comm_top_fixed_cfg #(
     .m_axis_rx_tkeep(m_axis_rx_tkeep),
     .m_axis_rx_tvalid(m_axis_rx_tvalid),
     .m_axis_rx_tready(m_axis_rx_tready),
-    .m_axis_rx_tlast(m_axis_rx_tlast)
+    .m_axis_rx_tlast(m_axis_rx_tlast),
+    .scope_tx_bit(scope_tx_bit),
+    .scope_rx_bit(scope_rx_bit)
 );
+
+// Verify the two scope outputs serialize each accepted symbol MSB-first at
+// 25 clocks/bit. RX stimulus below forces a few payload events because the
+// short DMA-oriented loopback run does not wait for normal demod acquisition.
+always @(posedge clk_io or negedge rst_n) begin
+    if (!rst_n) begin
+        expected_scope_tx_bit         <= 1'b0;
+        expected_scope_rx_bit         <= 1'b0;
+        expected_scope_tx_sym         <= 2'b00;
+        expected_scope_rx_sym         <= 2'b00;
+        expected_scope_tx_count       <= 5'd0;
+        expected_scope_rx_count       <= 5'd0;
+        expected_scope_tx_active      <= 1'b0;
+        expected_scope_rx_active      <= 1'b0;
+        scope_tx_second_bit_diff_cnt   <= 0;
+        scope_rx_second_bit_diff_cnt   <= 0;
+    end else if (tb_rst_n_adc) begin
+        if (u_dut.u_pl_comm_top.qpsk_mux_valid &&
+            u_dut.u_pl_comm_top.qpsk_mux_ready) begin
+            expected_scope_tx_bit    <= u_dut.u_pl_comm_top.qpsk_mux_sym[1];
+            expected_scope_tx_sym    <= u_dut.u_pl_comm_top.qpsk_mux_sym;
+            expected_scope_tx_count  <= 5'd0;
+            expected_scope_tx_active <= 1'b1;
+        end else if (expected_scope_tx_active) begin
+            if (expected_scope_tx_count == 5'd24) begin
+                expected_scope_tx_bit    <= expected_scope_tx_sym[0];
+                expected_scope_tx_active <= 1'b0;
+                if (expected_scope_tx_sym[1] != expected_scope_tx_sym[0]) begin
+                    scope_tx_second_bit_diff_cnt <= scope_tx_second_bit_diff_cnt + 1;
+                end
+            end else begin
+                expected_scope_tx_count <= expected_scope_tx_count + 5'd1;
+            end
+        end
+        if (u_dut.rx_valid) begin
+            expected_scope_rx_bit    <= u_dut.rx_sym[1];
+            expected_scope_rx_sym    <= u_dut.rx_sym;
+            expected_scope_rx_count  <= 5'd0;
+            expected_scope_rx_active <= 1'b1;
+        end else if (expected_scope_rx_active) begin
+            if (expected_scope_rx_count == 5'd24) begin
+                expected_scope_rx_bit    <= expected_scope_rx_sym[0];
+                expected_scope_rx_active <= 1'b0;
+                if (expected_scope_rx_sym[1] != expected_scope_rx_sym[0]) begin
+                    scope_rx_second_bit_diff_cnt <= scope_rx_second_bit_diff_cnt + 1;
+                end
+            end else begin
+                expected_scope_rx_count <= expected_scope_rx_count + 5'd1;
+            end
+        end
+    end
+end
+
+// Compare on the opposite clock edge, after both DUT and reference-model
+// nonblocking assignments from the rising edge have settled.
+always @(negedge clk_io or negedge rst_n) begin
+    if (!rst_n) begin
+        previous_scope_tx_bit <= 1'b0;
+        scope_tx_change_cnt    <= 0;
+    end else if (tb_rst_n_adc) begin
+        if ((scope_tx_bit !== 1'b0) && (scope_tx_bit !== 1'b1)) begin
+            tb_fail("ERR_SCOPE_TX_UNKNOWN");
+        end
+        if ((scope_rx_bit !== 1'b0) && (scope_rx_bit !== 1'b1)) begin
+            tb_fail("ERR_SCOPE_RX_UNKNOWN");
+        end
+        if (scope_tx_bit !== expected_scope_tx_bit) begin
+            tb_fail("ERR_SCOPE_TX_SYMBOL");
+        end
+        if (scope_rx_bit !== expected_scope_rx_bit) begin
+            tb_fail("ERR_SCOPE_RX_SYMBOL");
+        end
+
+        if (scope_tx_bit != previous_scope_tx_bit) begin
+            scope_tx_change_cnt <= scope_tx_change_cnt + 1;
+        end
+        previous_scope_tx_bit <= scope_tx_bit;
+    end
+end
+
+// Inject three isolated recovered symbols to exercise the RX serializer without
+// changing the ADC/DMA loopback stimulus or waiting for full acquisition.
+initial begin
+    wait (rst_n && tb_rst_n_adc);
+    repeat (20) @(negedge clk_io);
+
+    force u_dut.u_pl_comm_top.rx_sym = 2'b10;
+    force u_dut.u_pl_comm_top.rx_valid = 1'b1;
+    @(negedge clk_io);
+    force u_dut.u_pl_comm_top.rx_valid = 1'b0;
+    repeat (55) @(negedge clk_io);
+
+    force u_dut.u_pl_comm_top.rx_sym = 2'b01;
+    force u_dut.u_pl_comm_top.rx_valid = 1'b1;
+    @(negedge clk_io);
+    force u_dut.u_pl_comm_top.rx_valid = 1'b0;
+    repeat (55) @(negedge clk_io);
+
+    force u_dut.u_pl_comm_top.rx_sym = 2'b11;
+    force u_dut.u_pl_comm_top.rx_valid = 1'b1;
+    @(negedge clk_io);
+    force u_dut.u_pl_comm_top.rx_valid = 1'b0;
+    repeat (55) @(negedge clk_io);
+
+    release u_dut.u_pl_comm_top.rx_valid;
+    release u_dut.u_pl_comm_top.rx_sym;
+end
 
 // 在 testbench 侧镜像 reset_sync 的同步释放行为，便于和 DUT 内部时序对齐
 always @(posedge clk_io or negedge rst_n) begin
@@ -224,6 +347,15 @@ always @(posedge clk_axi or negedge rst_n) begin
             if ((recv_cnt + 1) >= TARGET_BEAT) begin
                 if ((change_cnt + sample_changed) < MIN_CHANGES) begin
                     tb_fail("ERR_SAMPLE_NOT_CHANGING");
+                end
+                if (scope_tx_change_cnt < 2) begin
+                    tb_fail("ERR_SCOPE_TX_NOT_CHANGING");
+                end
+                if (scope_tx_second_bit_diff_cnt < 2) begin
+                    tb_fail("ERR_SCOPE_TX_SERIAL_COVERAGE");
+                end
+                if (scope_rx_second_bit_diff_cnt < 2) begin
+                    tb_fail("ERR_SCOPE_RX_SERIAL_COVERAGE");
                 end
                 $display("[TB_PL_LOOPBACK][PASS] %0t ns: 顶层无板回环检查通过, beat=%0d", $time, (recv_cnt + 1));
                 $finish;

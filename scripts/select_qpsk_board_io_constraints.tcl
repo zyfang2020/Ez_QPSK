@@ -1,13 +1,13 @@
 #!/usr/bin/env tclsh
-# Select the active ADC/DAC board IO constraints for QPSK board images.
+# Select the active board IO constraints for QPSK board images.
 #
 # Profiles:
 #   ax7020      : current AX7020 ADC/DAC mezzanine mapping.
 #   second_zynq : user-provided new high-speed ADC/DAC mapping.
 #
-# This helper only switches the ADC/DAC XDCs. The current sys_clk and J11 debug
-# constraints remain separate because the new board's non-HS pins have not
-# been provided yet.
+# The AX7020 profile also enables the two J11 scope outputs. The second-Zynq
+# profile leaves them disabled because that board's non-HS pins are not mapped.
+# The current sys_clk constraint remains independent.
 
 proc qpsk_constraint_file_obj {fileset_name file_path} {
     set fs [get_filesets $fileset_name]
@@ -55,6 +55,7 @@ proc qpsk_select_board_io_constraints {repo_root profile} {
     set ax7020_files [list \
         [file join $repo_root "Constraints" "pl_comm_top_io_ax7020_adc.xdc"] \
         [file join $repo_root "Constraints" "pl_comm_top_io_ax7020_dac.xdc"] \
+        [file join $repo_root "Constraints" "pl_comm_top_io_ax7020_j11_scope.xdc"] \
     ]
     set second_zynq_files [list \
         [file join $repo_root "Constraints" "pl_comm_top_io_second_zynq_hs_adc.xdc"] \

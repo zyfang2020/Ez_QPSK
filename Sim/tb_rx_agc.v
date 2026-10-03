@@ -8,12 +8,19 @@ module tb_rx_agc;
     wire m_valid, present;
     integer k, inputs=0, outputs=0;
     reg expected_valid;
+    reg [1:0] valid_delay = 2'b00;
     rx_agc dut (.clk(clk), .rst_n(rst_n), .en(1'b1),
         .s_i(s_i), .s_q(s_q), .s_valid(s_valid),
         .m_i(m_i), .m_q(m_q), .m_valid(m_valid), .signal_present(present));
     always @(posedge clk) begin
-        expected_valid=rst_n && s_valid;
-        if(expected_valid)inputs=inputs+1;
+        if(!rst_n)begin
+            valid_delay=2'b00;
+            expected_valid=1'b0;
+        end else begin
+            expected_valid=valid_delay[1];
+            valid_delay={valid_delay[0],s_valid};
+            if(s_valid)inputs=inputs+1;
+        end
         #1;
         if(m_valid!==expected_valid)$fatal(1,"[FAIL] AGC valid alignment");
         if(m_valid)begin

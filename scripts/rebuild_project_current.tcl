@@ -32,7 +32,19 @@
 #    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_symbol_mapper.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/RTL/source/qpsk_test_gen.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_tx_single_dac.v"
-#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_rx_fixed_demod.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_adc_frontend.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_dds_wrapper.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_ddc.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_decim_fir.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_rrc_filter.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_agc.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_farrow_interp.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_timing_gardner.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_carrier_recovery.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_qpsk_slicer.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_sync_resolver.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_acquisition_manager.v"
+#    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_rx_demod.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/RTL/utils/reset_sync.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/signed_to_offset_dac.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/RTL/buffer/stream_async_fifo.v"
@@ -41,7 +53,6 @@
 #    "D:/Project/ProjectVivado/Ez_QPSK/RTL/top/pl_comm_top_fixed_cfg.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_adc.xdc"
 #    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_dac.xdc"
-#    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_j11_debug.xdc"
 #    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/sys_clk_ax7020.xdc"
 #    "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_fixed_cfg_loopback.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_external_rx.v"
@@ -72,7 +83,19 @@ proc checkRequiredFiles { origin_dir} {
    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_symbol_mapper.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/RTL/source/qpsk_test_gen.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_tx_single_dac.v" \
-   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_rx_fixed_demod.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_adc_frontend.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_dds_wrapper.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_ddc.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_decim_fir.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_rrc_filter.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_agc.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_farrow_interp.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_timing_gardner.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_carrier_recovery.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_qpsk_slicer.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_sync_resolver.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/rx_acquisition_manager.v" \
+   "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_rx_demod.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/RTL/utils/reset_sync.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/signed_to_offset_dac.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/RTL/buffer/stream_async_fifo.v" \
@@ -81,7 +104,6 @@ proc checkRequiredFiles { origin_dir} {
    "D:/Project/ProjectVivado/Ez_QPSK/RTL/top/pl_comm_top_fixed_cfg.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_adc.xdc" \
    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_dac.xdc" \
-   "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_j11_debug.xdc" \
    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/sys_clk_ax7020.xdc" \
    "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_fixed_cfg_loopback.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_external_rx.v" \
@@ -275,7 +297,6 @@ set files [list \
  [file normalize "${origin_dir}/../RTL/modem/qpsk_symbol_mapper.v" ]\
  [file normalize "${origin_dir}/../RTL/source/qpsk_test_gen.v" ]\
  [file normalize "${origin_dir}/../RTL/modem/qpsk_tx_single_dac.v" ]\
- [file normalize "${origin_dir}/../RTL/modem/qpsk_rx_fixed_demod.v" ]\
  [file normalize "${origin_dir}/../RTL/utils/reset_sync.v" ]\
  [file normalize "${origin_dir}/../RTL/modem/signed_to_offset_dac.v" ]\
  [file normalize "${origin_dir}/../RTL/buffer/stream_async_fifo.v" ]\
@@ -284,6 +305,15 @@ set files [list \
  [file normalize "${origin_dir}/../RTL/top/pl_comm_top_fixed_cfg.v" ]\
 ]
 set imported_files [import_files -fileset sources_1 $files]
+
+# Add the current RX chain and generated DDS/FIR IP by reference. The helper
+# also removes any legacy demod or stale historical XCI paths.
+set rx_sources_helper [file normalize "${origin_dir}/add_rx_chain_sources.tcl"]
+if {![file isfile $rx_sources_helper]} {
+  error "RX source helper not found: $rx_sources_helper"
+}
+source $rx_sources_helper
+qpsk_add_rx_chain_sources [file normalize "${origin_dir}/.."]
 
 # Set 'sources_1' fileset file properties for remote files
 # None
@@ -386,18 +416,6 @@ set_property -name "used_in_simulation" -value "1" -objects $file_obj
 set_property -name "used_in_synthesis" -value "1" -objects $file_obj
 
 set file "modem/qpsk_tx_single_dac.v"
-set file_obj [get_files -of_objects [get_filesets sources_1] [list "*$file"]]
-set_property -name "file_type" -value "Verilog" -objects $file_obj
-set_property -name "is_enabled" -value "1" -objects $file_obj
-set_property -name "is_global_include" -value "0" -objects $file_obj
-set_property -name "library" -value "xil_defaultlib" -objects $file_obj
-set_property -name "path_mode" -value "RelativeFirst" -objects $file_obj
-set_property -name "used_in" -value "synthesis implementation simulation" -objects $file_obj
-set_property -name "used_in_implementation" -value "1" -objects $file_obj
-set_property -name "used_in_simulation" -value "1" -objects $file_obj
-set_property -name "used_in_synthesis" -value "1" -objects $file_obj
-
-set file "modem/qpsk_rx_fixed_demod.v"
 set file_obj [get_files -of_objects [get_filesets sources_1] [list "*$file"]]
 set_property -name "file_type" -value "Verilog" -objects $file_obj
 set_property -name "is_enabled" -value "1" -objects $file_obj
@@ -543,9 +561,9 @@ set_property -name "used_in_implementation" -value "1" -objects $file_obj
 set_property -name "used_in_synthesis" -value "1" -objects $file_obj
 
 # Add/Import constrs file and set constrs file properties
-set file "[file normalize "$origin_dir/../Constraints/pl_comm_top_io_ax7020_j11_debug.xdc"]"
+set file "[file normalize "$origin_dir/../Constraints/pl_comm_top_io_ax7020_j11_scope.xdc"]"
 set file_imported [import_files -fileset constrs_1 [list $file]]
-set file "Constraints/pl_comm_top_io_ax7020_j11_debug.xdc"
+set file "Constraints/pl_comm_top_io_ax7020_j11_scope.xdc"
 set file_obj [get_files -of_objects [get_filesets constrs_1] [list "*$file"]]
 set_property -name "file_type" -value "XDC" -objects $file_obj
 set_property -name "is_enabled" -value "1" -objects $file_obj
@@ -717,6 +735,34 @@ set_property -name "used_in_simulation" -value "1" -objects $file_obj
 set_property -name "used_in_synthesis" -value "1" -objects $file_obj
 
 
+# Keep the historical fixed-demod testbenches out of the active simulation
+# fileset and add the RX_CHAIN_TASKS unit/end-to-end benches instead.
+foreach legacy_tb {
+  tb_pl_comm_top_external_rx.v
+  tb_qpsk_rx_demod_loopback.v
+  tb_qpsk_rx_demod_impairments.v
+  tb_qpsk_rx_demod_external_drift.v
+  tb_qpsk_rx_demod_random_external.v
+} {
+  set legacy_obj [get_files -quiet -of_objects [get_filesets sim_1] [list "*$legacy_tb"]]
+  if {[llength $legacy_obj] > 0} {
+    set_property IS_ENABLED 0 $legacy_obj
+  }
+}
+set rx_tb_files [list \
+  [file normalize "${origin_dir}/../Sim/tb_rx_adc_frontend.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_rx_ddc.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_rx_filters.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_rx_agc.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_rx_farrow_interp.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_rx_timing_gardner.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_rx_carrier_recovery.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_rx_sync_resolver.v"] \
+  [file normalize "${origin_dir}/../Sim/tb_qpsk_rx_demod_end2end.v"] \
+]
+add_files -norecurse -fileset sim_1 $rx_tb_files
+
+
 # Set 'sim_1' fileset properties
 set obj [get_filesets sim_1]
 set_property -name "32bit" -value "0" -objects $obj
@@ -810,9 +856,6 @@ if { [get_files qpsk_test_gen.v] == "" } {
 if { [get_files qpsk_tx_single_dac.v] == "" } {
   import_files -quiet -fileset sources_1 D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_tx_single_dac.v
 }
-if { [get_files qpsk_rx_fixed_demod.v] == "" } {
-  import_files -quiet -fileset sources_1 D:/Project/ProjectVivado/Ez_QPSK/RTL/modem/qpsk_rx_fixed_demod.v
-}
 if { [get_files reset_sync.v] == "" } {
   import_files -quiet -fileset sources_1 D:/Project/ProjectVivado/Ez_QPSK/RTL/utils/reset_sync.v
 }
@@ -831,6 +874,12 @@ if { [get_files tx_test_pattern.v] == "" } {
 if { [get_files pl_comm_top_fixed_cfg.v] == "" } {
   import_files -quiet -fileset sources_1 D:/Project/ProjectVivado/Ez_QPSK/RTL/top/pl_comm_top_fixed_cfg.v
 }
+# The exported project names the not-yet-generated BD wrapper as top. Vivado
+# 2020.2 then skips hierarchy analysis, so the module-reference check below
+# cannot resolve pl_comm_top_fixed_cfg. Analyze the module top first; restore
+# zynq_dma_wrapper immediately after make_wrapper.
+set_property top pl_comm_top_fixed_cfg [get_filesets sources_1]
+update_compile_order -fileset sources_1
 
 
 # Proc to create BD zynq_dma
@@ -947,9 +996,8 @@ proc cr_bd_zynq_dma { parentCell } {
   set clk_adc [ create_bd_port -dir O clk_adc ]
   set clk_dac [ create_bd_port -dir O clk_dac ]
   set dac_data [ create_bd_port -dir O -from 11 -to 0 dac_data ]
-  set rx_demod_bit [ create_bd_port -dir O rx_demod_bit ]
-  set rx_demod_lock [ create_bd_port -dir O rx_demod_lock ]
-
+  set scope_tx_bit [ create_bd_port -dir O scope_tx_bit ]
+  set scope_rx_bit [ create_bd_port -dir O scope_rx_bit ]
   # Create instance: axi_dma_0, and set properties
   set axi_dma_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_dma:7.1 axi_dma_0 ]
   set_property -dict [ list \
@@ -973,10 +1021,13 @@ proc cr_bd_zynq_dma { parentCell } {
   set_property -dict [ list \
    CONFIG.C_ENABLE_ILA_AXI_MON {false} \
    CONFIG.C_MONITOR_TYPE {Native} \
-   CONFIG.C_NUM_OF_PROBES {3} \
+   CONFIG.C_NUM_OF_PROBES {6} \
    CONFIG.C_PROBE0_WIDTH {10} \
    CONFIG.C_PROBE1_WIDTH {12} \
-   CONFIG.C_PROBE2_WIDTH {96} \
+   CONFIG.C_PROBE2_WIDTH {2} \
+   CONFIG.C_PROBE3_WIDTH {1} \
+   CONFIG.C_PROBE4_WIDTH {1} \
+   CONFIG.C_PROBE5_WIDTH {1} \
  ] $ila_0
 
   # Create instance: pl_comm_top_fixed_cfg_0, and set properties
@@ -1831,9 +1882,12 @@ proc cr_bd_zynq_dma { parentCell } {
   connect_bd_net -net pl_comm_top_fixed_cfg_0_clk_adc [get_bd_ports clk_adc] [get_bd_pins pl_comm_top_fixed_cfg_0/clk_adc]
   connect_bd_net -net pl_comm_top_fixed_cfg_0_clk_dac [get_bd_ports clk_dac] [get_bd_pins pl_comm_top_fixed_cfg_0/clk_dac]
   connect_bd_net -net pl_comm_top_fixed_cfg_0_dac_data [get_bd_ports dac_data] [get_bd_pins ila_0/probe1] [get_bd_pins pl_comm_top_fixed_cfg_0/dac_data]
-  connect_bd_net -net pl_comm_top_fixed_cfg_0_rx_demod_dbg_bus [get_bd_pins ila_0/probe2] [get_bd_pins pl_comm_top_fixed_cfg_0/rx_demod_dbg_bus]
-  connect_bd_net -net pl_comm_top_fixed_cfg_0_rx_demod_bit [get_bd_ports rx_demod_bit] [get_bd_pins pl_comm_top_fixed_cfg_0/rx_demod_bit]
-  connect_bd_net -net pl_comm_top_fixed_cfg_0_rx_demod_lock [get_bd_ports rx_demod_lock] [get_bd_pins pl_comm_top_fixed_cfg_0/rx_demod_lock]
+  connect_bd_net -net pl_comm_top_fixed_cfg_0_rx_sym [get_bd_pins ila_0/probe2] [get_bd_pins pl_comm_top_fixed_cfg_0/rx_sym]
+  connect_bd_net -net pl_comm_top_fixed_cfg_0_rx_valid [get_bd_pins ila_0/probe3] [get_bd_pins pl_comm_top_fixed_cfg_0/rx_valid]
+  connect_bd_net -net pl_comm_top_fixed_cfg_0_rx_lock [get_bd_pins ila_0/probe4] [get_bd_pins pl_comm_top_fixed_cfg_0/rx_lock]
+  connect_bd_net -net pl_comm_top_fixed_cfg_0_rx_sync [get_bd_pins ila_0/probe5] [get_bd_pins pl_comm_top_fixed_cfg_0/rx_sync]
+  connect_bd_net -net pl_comm_top_fixed_cfg_0_scope_tx_bit [get_bd_ports scope_tx_bit] [get_bd_pins pl_comm_top_fixed_cfg_0/scope_tx_bit]
+  connect_bd_net -net pl_comm_top_fixed_cfg_0_scope_rx_bit [get_bd_ports scope_rx_bit] [get_bd_pins pl_comm_top_fixed_cfg_0/scope_rx_bit]
   connect_bd_net -net processing_system7_0_FCLK_CLK0 [get_bd_pins axi_dma_0/m_axi_s2mm_aclk] [get_bd_pins axi_dma_0/s_axi_lite_aclk] [get_bd_pins axi_mem_intercon/ACLK] [get_bd_pins axi_mem_intercon/M00_ACLK] [get_bd_pins axi_mem_intercon/S00_ACLK] [get_bd_pins ila_0/clk] [get_bd_pins pl_comm_top_fixed_cfg_0/clk_axi] [get_bd_pins pl_comm_top_fixed_cfg_0/clk_io] [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins processing_system7_0/M_AXI_GP0_ACLK] [get_bd_pins processing_system7_0/S_AXI_HP0_ACLK] [get_bd_pins ps7_0_axi_periph/ACLK] [get_bd_pins ps7_0_axi_periph/M00_ACLK] [get_bd_pins ps7_0_axi_periph/S00_ACLK] [get_bd_pins rst_ps7_0_100M/slowest_sync_clk]
   connect_bd_net -net processing_system7_0_FCLK_RESET0_N [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins rst_ps7_0_100M/ext_reset_in]
   connect_bd_net -net rst_ps7_0_100M_peripheral_aresetn1 [get_bd_pins axi_dma_0/axi_resetn] [get_bd_pins axi_mem_intercon/ARESETN] [get_bd_pins axi_mem_intercon/M00_ARESETN] [get_bd_pins axi_mem_intercon/S00_ARESETN] [get_bd_pins pl_comm_top_fixed_cfg_0/rst_n] [get_bd_pins ps7_0_axi_periph/ARESETN] [get_bd_pins ps7_0_axi_periph/M00_ARESETN] [get_bd_pins ps7_0_axi_periph/S00_ARESETN] [get_bd_pins rst_ps7_0_100M/peripheral_aresetn]
@@ -1856,8 +1910,6 @@ preplace port clk_adc -pg 1 -lvl 7 -x 2090 -y 320 -defaultsOSRD
 preplace port clk_dac -pg 1 -lvl 7 -x 2090 -y 480 -defaultsOSRD
 preplace port clk_50M -pg 1 -lvl 0 -x 0 -y 380 -defaultsOSRD
 preplace portBus dac_data -pg 1 -lvl 7 -x 2090 -y 500 -defaultsOSRD
-preplace port rx_demod_bit -pg 1 -lvl 7 -x 2090 -y 600 -defaultsOSRD
-preplace port rx_demod_lock -pg 1 -lvl 7 -x 2090 -y 620 -defaultsOSRD
 preplace portBus adc_data -pg 1 -lvl 0 -x 0 -y 500 -defaultsOSRD
 preplace inst processing_system7_0 -pg 1 -lvl 5 -x 1610 -y 230 -defaultsOSRD
 preplace inst axi_dma_0 -pg 1 -lvl 3 -x 870 -y 180 -defaultsOSRD
@@ -1895,7 +1947,10 @@ pagesize -pg 1 -db -bbox -sgen -140 0 2240 570
   close_bd_design $design_name 
 }
 # End of cr_bd_zynq_dma()
-cr_bd_zynq_dma ""
+set bd_create_status [cr_bd_zynq_dma ""]
+if {$bd_create_status ne "" && $bd_create_status ne "0"} {
+  error "Failed to create zynq_dma BD; see the module/IP checks above."
+}
 set_property EXCLUDE_DEBUG_LOGIC "0" [get_files zynq_dma.bd ] 
 set_property GENERATE_SYNTH_CHECKPOINT "0" [get_files zynq_dma.bd ] 
 set_property IS_ENABLED "1" [get_files zynq_dma.bd ] 
@@ -1918,6 +1973,8 @@ if { [get_property IS_LOCKED [ get_files -norecurse zynq_dma.bd] ] == 1  } {
   set wrapper_path [make_wrapper -fileset sources_1 -files [ get_files -norecurse zynq_dma.bd] -top]
   add_files -norecurse -fileset sources_1 $wrapper_path
 }
+set_property top zynq_dma_wrapper [get_filesets sources_1]
+update_compile_order -fileset sources_1
 
 
 # Create 'synth_1' run (if not found)

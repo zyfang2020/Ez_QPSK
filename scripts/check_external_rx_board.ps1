@@ -3,11 +3,8 @@
 # Default use for a real external QPSK source:
 #   powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1
 #
-# Local PRBS analog loopback smoke:
+# Local sync+PRBS analog loopback smoke:
 #   powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode loopback_prbs
-#
-# External source with known positive residual carrier offset:
-#   powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -ExpectNcoSign positive -MinNcoAbs 96 -MaxNcoAbs 8192
 #
 # External source input-presence preflight, before expecting demod lock:
 #   powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -SignalOnly -MinAdcAcRms 20 -MinAdcBandPowerRatio 0.5
@@ -33,7 +30,6 @@ param(
     [string]$Ila = "",
 
     [switch]$NoProgram,
-    [switch]$CheckGrayCycle,
     [switch]$SignalOnly,
     [switch]$WriteDecodedCsv,
     [switch]$DryRun,
@@ -41,17 +37,13 @@ param(
     [double]$MinLockRatio = [double]::NaN,
     [double]$MinValidRatio = [double]::NaN,
     [int]$MinAdcSpan = -1,
-    [double]$MinGrayCycleRatio = [double]::NaN,
+    [int]$MinSyncCount = -1,
     [double]$AdcBandCenterHz = [double]::NaN,
     [double]$AdcBandWidthHz = [double]::NaN,
     [double]$MinAdcAcRms = [double]::NaN,
     [double]$MinAdcBandPowerRatio = [double]::NaN,
     [double]$MinAdcPeakHz = [double]::NaN,
     [double]$MaxAdcPeakHz = [double]::NaN,
-    [ValidateSet("", "positive", "negative", "nonzero")]
-    [string]$ExpectNcoSign = "",
-    [int]$MinNcoAbs = -1,
-    [int]$MaxNcoAbs = -1,
 
     [string[]]$ExistingCsv = @()
 )
@@ -272,9 +264,6 @@ foreach ($csv in $CsvFiles) {
     if (!$SignalOnly) {
         $decodeArgs += "--check-external-rx"
     }
-    if ($CheckGrayCycle) {
-        $decodeArgs += "--check-gray-cycle"
-    }
     if (![double]::IsNaN($MinLockRatio)) {
         $decodeArgs += @("--min-lock-ratio", "$MinLockRatio")
     }
@@ -284,8 +273,8 @@ foreach ($csv in $CsvFiles) {
     if ($MinAdcSpan -ge 0) {
         $decodeArgs += @("--min-adc-span", "$MinAdcSpan")
     }
-    if (![double]::IsNaN($MinGrayCycleRatio)) {
-        $decodeArgs += @("--min-gray-cycle-ratio", "$MinGrayCycleRatio")
+    if ($MinSyncCount -ge 0) {
+        $decodeArgs += @("--min-sync-count", "$MinSyncCount")
     }
     if (![double]::IsNaN($AdcBandCenterHz)) {
         $decodeArgs += @("--adc-band-center-hz", "$AdcBandCenterHz")
@@ -304,15 +293,6 @@ foreach ($csv in $CsvFiles) {
     }
     if (![double]::IsNaN($MaxAdcPeakHz)) {
         $decodeArgs += @("--max-adc-peak-hz", "$MaxAdcPeakHz")
-    }
-    if ($ExpectNcoSign -ne "") {
-        $decodeArgs += @("--expect-nco-sign", $ExpectNcoSign)
-    }
-    if ($MinNcoAbs -ge 0) {
-        $decodeArgs += @("--min-nco-abs", "$MinNcoAbs")
-    }
-    if ($MaxNcoAbs -ge 0) {
-        $decodeArgs += @("--max-nco-abs", "$MaxNcoAbs")
     }
     if ($WriteDecodedCsv) {
         $decodeArgs += @("--decoded-csv", (Decoded-CsvPath $csv))
@@ -374,14 +354,11 @@ if ($Summaries.Count -gt 0) {
         lock_ratio = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "lock_ratio" })
         valid_ratio = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "valid_ratio" })
         adc_raw_span = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "adc_raw_span" })
-        lock_score_max = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "lock_score_max" })
-        iq_rms_when_valid = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "iq_rms_when_valid" })
+        sync_count = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "sync_count" })
         adc_ac_rms = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "adc_ac_rms" })
         adc_spectrum_peak_hz = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "adc_spectrum_peak_hz" })
         adc_spectrum_band_power_ratio = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "adc_spectrum_band_power_ratio" })
         adc_spectrum_band_peak_hz = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "adc_spectrum_band_peak_hz" })
-        nco_freq_corr_last_when_locked = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "nco_freq_corr_last_when_locked" })
-        nco_freq_corr_last_when_locked_hz = Numeric-Stats @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "nco_freq_corr_last_when_locked_hz" })
         adc_input_state_counts = String-Counts @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "adc_input_state" })
         rx_demod_state_counts = String-Counts @($Summaries | ForEach-Object { Get-JsonProperty $_.summary "rx_demod_state" })
         captures_detail = @($Summaries | ForEach-Object {
@@ -397,9 +374,7 @@ if ($Summaries.Count -gt 0) {
                 adc_spectrum_peak_hz = Get-JsonProperty $_.summary "adc_spectrum_peak_hz"
                 adc_spectrum_band_power_ratio = Get-JsonProperty $_.summary "adc_spectrum_band_power_ratio"
                 adc_spectrum_band_peak_hz = Get-JsonProperty $_.summary "adc_spectrum_band_peak_hz"
-                lock_score_max = Get-JsonProperty $_.summary "lock_score_max"
-                nco_freq_corr_last_when_locked = Get-JsonProperty $_.summary "nco_freq_corr_last_when_locked"
-                nco_freq_corr_last_when_locked_hz = Get-JsonProperty $_.summary "nco_freq_corr_last_when_locked_hz"
+                sync_count = Get-JsonProperty $_.summary "sync_count"
                 check_failures = Get-JsonProperty $_.summary "check_failures"
             }
         })
@@ -412,9 +387,7 @@ if ($Summaries.Count -gt 0) {
     Write-Host (Format-Stats "adc_spectrum_peak_hz" $Aggregate.adc_spectrum_peak_hz)
     Write-Host (Format-Stats "adc_spectrum_band_power_ratio" $Aggregate.adc_spectrum_band_power_ratio)
     Write-Host (Format-Stats "adc_spectrum_band_peak_hz" $Aggregate.adc_spectrum_band_peak_hz)
-    Write-Host (Format-Stats "lock_score_max" $Aggregate.lock_score_max)
-    Write-Host (Format-Stats "iq_rms_when_valid" $Aggregate.iq_rms_when_valid)
-    Write-Host (Format-Stats "nco_freq_corr_last_when_locked" $Aggregate.nco_freq_corr_last_when_locked)
+    Write-Host (Format-Stats "sync_count" $Aggregate.sync_count)
 
     $aggregateDir = Split-Path -Parent $AggregateSummaryJson
     if ($aggregateDir -ne "") {

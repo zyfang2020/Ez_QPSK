@@ -18,25 +18,20 @@
 
 - TX path：`qpsk_test_gen -> qpsk_tx_single_dac -> ad9762_driver -> DAC`。
 - RX raw path：`AD9215 -> ad9215_capture -> stream_async_fifo -> stream_pkt_gen -> axis_to_dma_pkt -> AXI DMA S2MM`。
-- RX demod path：`ad9215_capture -> qpsk_rx_fixed_demod -> rx_demod_sym/valid/lock/debug`。
+- RX demod path：`ad9215_capture -> qpsk_rx_demod -> rx_sym/valid/lock/sync`。
+- AX7020 scope path：TX/RX QPSK 符号分别串行输出到 J11 PIN3/F17 与 PIN4/F16；位序为 `sym[1] -> sym[0]`，固定工作点为 25 clocks/bit、4 Mbit/s NRZ。
 - sample clock：PS `FCLK_CLK0` 同时驱动 `clk_axi` 和 `clk_io`；`pl_comm_top` 把 `clk_io` 转发到 `clk_adc` / `clk_dac`。
 - 当前 stage-2 状态：本地 online QPSK 调制解调、PRBS 本地模拟回环、随机外部输入仿真、顶层 external-RX 仿真和两板外部输入 bring-up 均已打通。
-- 当前 demod RTL 已包含：
-  - unsigned ADC centered + DC removal
-  - fixed-frequency DDC
-  - coarse SPS=50 timing phase selection
-  - Gray pattern lock path
-  - blind/random-data lock path
-  - bounded decision-directed Costas-like NCO trim
-  - re-acquisition watchdog for late/missing signal restart
+- 当前 demod RTL 已包含：ADC 前端/DC removal、DDS DDC、抽取/RRC、AGC、Farrow + Gardner 定时恢复、载波恢复、固定 sync 消歧和 256-symbol PRBS7 payload gating。
 
 ## 关键设计约束
 
-- 当前 `qpsk_rx_fixed_demod.v` 验证参数为 `ADC_DW=10`、`SPS=50`、`NCO_W=12`；不要随手泛化这些参数。
+- 当前 `qpsk_rx_demod.v` 顶层验证参数为 `ADC_DW=10`、`PHASE_W=32`，固定工作点为 100 MHz / 2 Msym/s；不要在 I 系列集成中随手泛化这些参数。
 - 固定外部载波频率不等于不需要恢复。真实外部源仍可能有残余频偏、相位偏移、采样钟漂移、幅度变化和符号定时偏移。
 - `external_rx` profile 会关闭本地 TX，只保留外部 ADC 输入与 RX demod。
-- `loopback_prbs` 是本地随机符号压力测试；PRBS 下 Gray-cycle 匹配率低是正常现象。
+- `loopback` / `loopback_prbs` 当前都使用 32-symbol sync + 256-symbol PRBS7 固定帧；板级检查观察公共 lock/valid/sync，不再读取旧 Gray-cycle/NCO 私有 debug 字段。
 - 在线 demod 支路不替代 ADC raw DMA 搬运；后续仍应保留离线交叉验证能力。
+- J11 scope 只在 `ax7020` profile 外引并启用约束；`second_zynq` / `new_interface_rx` 必须删除对应 BD 外部端口并禁用该 XDC，直到新板普通 IO 与 Bank VCCO 已确认。
 
 ## 板卡与角色
 
@@ -92,6 +87,7 @@ powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mo
 - 外部输入链路不确定时，先跑 `-SignalOnly`。若 ADC span/RMS 仍接近空输入，优先查外部源、连接、RX 模拟链路、ADC 供电/偏置，不要先怀疑 demod RTL。
 - 本地模拟回环可能接近 ADC 满量程。若看到 clipping 或 raw span 过大，先降低模拟增益或发射幅度。
 - NCO sign/幅度门限适合真实外部源残余频偏检查；同钟本地 loopback 的 NCO correction 可以合法接近 0，不要默认加 NCO 门限。
+- 示波器探测 J11 scope 输出前确认 PIN3/PIN4 和 Bank VCCO=3.3 V；使用高阻探头、板上 GND，不能向 FPGA 输出脚外灌电压。
 - 如果后续启用新 HS 板非 HS `clk_50M`、reset 或 debug 管脚，需要先确认约束和 Bank VCCO。
 
 ## 文档职责

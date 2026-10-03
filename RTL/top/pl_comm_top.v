@@ -45,12 +45,15 @@ module pl_comm_top #(
     input  wire [1:0]                qpsk_sym_data,
     input  wire                      qpsk_sym_valid,
     output wire                      qpsk_sym_ready,
-    // PL-side online RX demod debug stream. These are internal/debug-facing
-    // status outputs; board-level pin export can be added later if needed.
-    output wire [1:0]                rx_demod_sym,
-    output wire                      rx_demod_valid,
-    output wire                      rx_demod_lock,
-    output wire [95:0]               rx_demod_dbg_bus,
+    // PL-side online RX payload stream and acquisition status.
+    output wire [1:0]                rx_sym,
+    output wire                      rx_valid,
+    output wire                      rx_lock,
+    output wire                      rx_sync,
+    // Scope-friendly serial symbol outputs. Each accepted 2-bit QPSK symbol is
+    // emitted MSB-first at 25 clocks/bit (4 Mbit/s at the fixed 100 MHz point).
+    output wire                      scope_tx_bit,
+    output wire                      scope_rx_bit,
     // 输出到 AXI DMA S2MM 的 AXIS 口
     output wire [RX_DW-1:0]          m_axis_rx_tdata,
     output wire [((RX_DW+7)/8)-1:0]  m_axis_rx_tkeep,
@@ -85,17 +88,19 @@ wire [1:0] qpsk_mux_sym;
 wire qpsk_mux_valid;
 wire qpsk_mux_ready;
 
+(* IOB = "TRUE" *) reg scope_tx_bit_reg;
+(* IOB = "TRUE" *) reg scope_rx_bit_reg;
+reg [1:0] scope_tx_sym_reg;
+reg [1:0] scope_rx_sym_reg;
+reg [4:0] scope_tx_bit_count;
+reg [4:0] scope_rx_bit_count;
+reg scope_tx_serial_active;
+reg scope_rx_serial_active;
+
 wire [RX_DW-1:0] cap_data;
 wire cap_valid;
 wire cap_ready;
 wire cap_valid_gated;
-
-(* keep = "true", mark_debug = "true" *) wire signed [15:0] rx_demod_dbg_i;
-(* keep = "true", mark_debug = "true" *) wire signed [15:0] rx_demod_dbg_q;
-(* keep = "true", mark_debug = "true" *) wire [5:0] rx_demod_dbg_best_phase;
-(* keep = "true", mark_debug = "true" *) wire [3:0] rx_demod_dbg_phase_bin;
-(* keep = "true", mark_debug = "true" *) wire [7:0] rx_demod_dbg_lock_score;
-(* keep = "true", mark_debug = "true" *) wire signed [15:0] rx_demod_dbg_nco_freq_corr;
 
 wire [RX_DW-1:0] fifo_data;
 wire fifo_valid;
@@ -106,25 +111,12 @@ wire pkt_valid;
 wire pkt_ready;
 wire pkt_last;
 
-localparam [23:0] QPSK_PHASE_INC_DEFAULT = 24'h11EB85;
+localparam [23:0] QPSK_TX_PHASE_INC_DEFAULT = 24'h11EB85;
+localparam [31:0] QPSK_RX_PHASE_INC_DEFAULT = 32'h11EB851F;
 
 // ADC / DAC 板级时钟直接由独立的采样侧时钟输入驱动。
 assign clk_adc = clk_io;
 assign clk_dac = clk_io;
-
-assign rx_demod_dbg_bus = {
-    rx_demod_dbg_nco_freq_corr, // [95:80] signed NCO trim in phase-inc LSBs
-    rx_demod_dbg_i,             // [79:64] rotated I at symbol decisions
-    rx_demod_dbg_q,             // [63:48] rotated Q at symbol decisions
-    rx_demod_dbg_lock_score,    // [47:40] max Gray/blind lock quality
-    rx_demod_dbg_best_phase,    // [39:34] selected timing phase in 0..49
-    rx_demod_dbg_phase_bin,     // [33:30] residual phase bin
-    rx_demod_lock,              // [29]
-    rx_demod_valid,             // [28]
-    rx_demod_sym,               // [27:26]
-    adc_data,                   // [25:16] raw ADC pins
-    cap_data                    // [15:0] captured ADC stream sample
-};
 
 // 各时钟域复位同步
 reset_sync u_reset_sync_adc (
@@ -177,6 +169,36 @@ assign qpsk_mux_valid = tx_qpsk_path_en ? (qpsk_src_sel ? qpsk_sym_valid : qpsk_
 assign qpsk_gen_ready = ((!qpsk_src_sel) && tx_qpsk_path_en) ? qpsk_mux_ready : 1'b0;
 assign qpsk_sym_ready = (qpsk_src_sel && tx_qpsk_path_en) ? qpsk_mux_ready : 1'b0;
 
+// Serialize each accepted TX symbol MSB-first. The fixed design point is
+// 100 MHz / 2 Msym/s, so each of the two bits occupies 25 clocks (4 Mbit/s).
+always @(posedge clk_dac or negedge rst_n_dac) begin
+    if (!rst_n_dac) begin
+        scope_tx_bit_reg       <= 1'b0;
+        scope_tx_sym_reg       <= 2'b00;
+        scope_tx_bit_count     <= 5'd0;
+        scope_tx_serial_active <= 1'b0;
+    end else if (!tx_qpsk_path_en) begin
+        scope_tx_bit_reg       <= 1'b0;
+        scope_tx_sym_reg       <= 2'b00;
+        scope_tx_bit_count     <= 5'd0;
+        scope_tx_serial_active <= 1'b0;
+    end else if (qpsk_mux_valid && qpsk_mux_ready) begin
+        scope_tx_bit_reg       <= qpsk_mux_sym[1];
+        scope_tx_sym_reg       <= qpsk_mux_sym;
+        scope_tx_bit_count     <= 5'd0;
+        scope_tx_serial_active <= 1'b1;
+    end else if (scope_tx_serial_active) begin
+        if (scope_tx_bit_count == 5'd24) begin
+            scope_tx_bit_reg       <= scope_tx_sym_reg[0];
+            scope_tx_serial_active <= 1'b0;
+        end else begin
+            scope_tx_bit_count <= scope_tx_bit_count + 5'd1;
+        end
+    end
+end
+
+assign scope_tx_bit = scope_tx_bit_reg;
+
 // TX: QPSK 符号 -> 成型 -> 上变频 -> DAC 采样流
 qpsk_tx_single_dac #(
     .DAC_DW(DAC_DW),
@@ -194,7 +216,7 @@ qpsk_tx_single_dac #(
     .s_valid(qpsk_mux_valid),
     .s_ready(qpsk_mux_ready),
     .cfg_rrc_beta_sel(2'd2),
-    .cfg_phase_inc(QPSK_PHASE_INC_DEFAULT),
+    .cfg_phase_inc(QPSK_TX_PHASE_INC_DEFAULT),
     .m_data(tx_qpsk_data),
     .m_valid(tx_qpsk_valid),
     .m_ready(tx_qpsk_ready)
@@ -243,34 +265,53 @@ ad9215_capture #(
 
 assign cap_valid_gated = cap_valid & rx_en;
 
-// RX: online QPSK demod debug branch. This taps the ADC capture stream before
-// the existing async FIFO/DMA path, so raw capture behavior remains unchanged.
-(* DONT_TOUCH = "true", keep_hierarchy = "yes" *) qpsk_rx_fixed_demod #(
+// RX: online QPSK demod branch. It observes the capture stream without adding
+// backpressure; the existing async FIFO/DMA path remains independent.
+qpsk_rx_demod #(
     .ADC_DW(ADC_DW),
-    .PHASE_W(24),
-    .NCO_W(12),
-    .MIX_W(24),
-    .SUM_W(32),
-    .CORR_W(24),
-    .SPS(50)
-) u_qpsk_rx_fixed_demod (
+    .PHASE_W(32)
+) u_qpsk_rx_demod (
     .clk(clk_adc),
     .rst_n(rst_n_adc),
     .en(rx_en),
     .s_adc(cap_data[ADC_DW-1:0]),
     .s_valid(cap_valid),
-    .s_ready(),
-    .cfg_phase_inc(QPSK_PHASE_INC_DEFAULT),
-    .m_sym(rx_demod_sym),
-    .m_valid(rx_demod_valid),
-    .m_lock(rx_demod_lock),
-    .dbg_i(rx_demod_dbg_i),
-    .dbg_q(rx_demod_dbg_q),
-    .dbg_best_phase(rx_demod_dbg_best_phase),
-    .dbg_phase_bin(rx_demod_dbg_phase_bin),
-    .dbg_lock_score(rx_demod_dbg_lock_score),
-    .dbg_nco_freq_corr(rx_demod_dbg_nco_freq_corr)
+    .cfg_phase_inc(QPSK_RX_PHASE_INC_DEFAULT),
+    .m_sym(rx_sym),
+    .m_valid(rx_valid),
+    .m_lock(rx_lock),
+    .m_sync(rx_sync)
 );
+
+// Serialize each recovered payload symbol with the same MSB-first, 25-clock bit
+// convention as TX. Gaps without rx_valid hold the last emitted payload bit.
+always @(posedge clk_adc or negedge rst_n_adc) begin
+    if (!rst_n_adc) begin
+        scope_rx_bit_reg       <= 1'b0;
+        scope_rx_sym_reg       <= 2'b00;
+        scope_rx_bit_count     <= 5'd0;
+        scope_rx_serial_active <= 1'b0;
+    end else if (!rx_en) begin
+        scope_rx_bit_reg       <= 1'b0;
+        scope_rx_sym_reg       <= 2'b00;
+        scope_rx_bit_count     <= 5'd0;
+        scope_rx_serial_active <= 1'b0;
+    end else if (rx_valid) begin
+        scope_rx_bit_reg       <= rx_sym[1];
+        scope_rx_sym_reg       <= rx_sym;
+        scope_rx_bit_count     <= 5'd0;
+        scope_rx_serial_active <= 1'b1;
+    end else if (scope_rx_serial_active) begin
+        if (scope_rx_bit_count == 5'd24) begin
+            scope_rx_bit_reg       <= scope_rx_sym_reg[0];
+            scope_rx_serial_active <= 1'b0;
+        end else begin
+            scope_rx_bit_count <= scope_rx_bit_count + 5'd1;
+        end
+    end
+end
+
+assign scope_rx_bit = scope_rx_bit_reg;
 
 // RX: ADC -> AXI 跨时钟域
 stream_async_fifo #(

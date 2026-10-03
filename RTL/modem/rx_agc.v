@@ -36,15 +36,19 @@ reg signed [17:0] q_reg;
 reg valid_reg;
 reg signal_present_reg;
 reg [5:0] gain_update_count;
-
-wire signed [39:0] i_square;
-wire signed [39:0] q_square;
-wire [40:0] power_sample;
-wire signed [41:0] power_error;
-wire signed [41:0] power_step;
-wire signed [41:0] power_next;
-wire signed [26:0] scaled_i;
-wire signed [26:0] scaled_q;
+reg [4:0] power_valid_pipe;
+reg signed [19:0] sample_i_p0;
+reg signed [19:0] sample_q_p0;
+reg signed [7:0] gain_shift_p0;
+reg signed [39:0] i_square_p1;
+reg signed [39:0] q_square_p1;
+reg signed [26:0] scaled_i_p1;
+reg signed [26:0] scaled_q_p1;
+reg [40:0] power_sample_p2;
+reg signed [41:0] power_error_p3;
+reg [40:0] power_next_p4;
+reg [40:0] gain_update_power;
+reg gain_update_pending;
 
 function integer power_msb;
     input [40:0] value;
@@ -119,14 +123,11 @@ function signed [17:0] saturate18;
     end
 endfunction
 
-assign i_square = s_i * s_i;
-assign q_square = s_q * s_q;
-assign power_sample = {1'b0, i_square} + {1'b0, q_square};
-assign power_error = $signed({1'b0, power_sample}) - $signed({1'b0, power_state});
-assign power_step = power_error >>> POWER_IIR_SHIFT;
-assign power_next = $signed({1'b0, power_state}) + power_step;
-assign scaled_i = block_scale(s_i, gain_shift);
-assign scaled_q = block_scale(s_q, gain_shift);
+// Keep the RRC output, squaring, IIR update and gain decision in separate
+// pipeline stages.  RRC valid samples are ten sample-clock cycles apart in the
+// configured chain, so the recursive power update commits before the next one.
+wire signed [41:0] power_next_p3 = $signed({1'b0, power_state})
+                                 + (power_error_p3 >>> POWER_IIR_SHIFT);
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -139,6 +140,8 @@ always @(posedge clk or negedge rst_n) begin
         i_reg              <= 18'sd0;
         q_reg              <= 18'sd0;
         valid_reg          <= 1'b0;
+        power_valid_pipe   <= 5'd0;
+        gain_update_pending <= 1'b0;
     end else if (!en) begin
         power_state        <= 41'd0;
         signal_on_samples  <= 7'd0;
@@ -149,14 +152,50 @@ always @(posedge clk or negedge rst_n) begin
         i_reg              <= 18'sd0;
         q_reg              <= 18'sd0;
         valid_reg          <= 1'b0;
+        power_valid_pipe   <= 5'd0;
+        gain_update_pending <= 1'b0;
     end else begin
-        valid_reg <= s_valid;
-        if (s_valid) begin
-            power_state <= power_next[40:0];
-            i_reg <= saturate18(scaled_i);
-            q_reg <= saturate18(scaled_q);
+        power_valid_pipe[0]   <= s_valid;
+        power_valid_pipe[4:1] <= power_valid_pipe[3:0];
+        valid_reg              <= power_valid_pipe[1];
+        gain_update_pending    <= 1'b0;
 
-            if (power_next[40:0] >= SIGNAL_ON_POWER) begin
+        if (s_valid) begin
+            sample_i_p0  <= s_i;
+            sample_q_p0  <= s_q;
+            gain_shift_p0 <= gain_shift;
+        end
+
+        if (power_valid_pipe[0]) begin
+            i_square_p1 <= sample_i_p0 * sample_i_p0;
+            q_square_p1 <= sample_q_p0 * sample_q_p0;
+            scaled_i_p1 <= block_scale(sample_i_p0, gain_shift_p0);
+            scaled_q_p1 <= block_scale(sample_q_p0, gain_shift_p0);
+        end
+
+        if (power_valid_pipe[1]) begin
+            power_sample_p2 <= {1'b0, i_square_p1} + {1'b0, q_square_p1};
+            i_reg <= saturate18(scaled_i_p1);
+            q_reg <= saturate18(scaled_q_p1);
+        end
+
+        if (power_valid_pipe[2]) begin
+            power_error_p3 <= $signed({1'b0, power_sample_p2})
+                            - $signed({1'b0, power_state});
+        end
+
+        if (power_valid_pipe[3]) begin
+            power_next_p4 <= power_next_p3[40:0];
+        end
+
+        if (gain_update_pending) begin
+            gain_shift <= requested_gain_shift(gain_update_power);
+        end
+
+        if (power_valid_pipe[4]) begin
+            power_state <= power_next_p4;
+
+            if (power_next_p4 >= SIGNAL_ON_POWER) begin
                 signal_off_samples <= 9'd0;
                 if (!signal_present_reg) begin
                     if (signal_on_samples == SIGNAL_ON_COUNT - 1) begin
@@ -168,7 +207,7 @@ always @(posedge clk or negedge rst_n) begin
                 end else begin
                     signal_on_samples <= signal_on_samples;
                 end
-            end else if (power_next[40:0] <= SIGNAL_OFF_POWER) begin
+            end else if (power_next_p4 <= SIGNAL_OFF_POWER) begin
                 signal_on_samples <= 7'd0;
                 if (signal_present_reg) begin
                     if (signal_off_samples == SIGNAL_OFF_COUNT - 1) begin
@@ -189,7 +228,8 @@ always @(posedge clk or negedge rst_n) begin
                 gain_shift <= 8'sd0;
                 gain_update_count <= 6'd0;
             end else if (gain_update_count == 6'd63) begin
-                gain_shift <= requested_gain_shift(power_next[40:0]);
+                gain_update_power <= power_next_p4;
+                gain_update_pending <= 1'b1;
                 gain_update_count <= 6'd0;
             end else begin
                 gain_update_count <= gain_update_count + 1'b1;

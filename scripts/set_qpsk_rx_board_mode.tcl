@@ -7,9 +7,9 @@
 #
 # Modes:
 #   external_rx : TX disabled, RX enabled. Use when feeding an external QPSK
-#                 source into the ADC and observing rx_demod_* debug signals.
-#   loopback    : TX enabled, RX enabled. Use for local TX/ADC loopback bring-up.
-#   loopback_prbs : TX enabled with PRBS7 QPSK symbols, RX enabled.
+#                 source into the ADC and observing rx_sym/valid/lock/sync.
+#   loopback    : TX sync+PRBS blocks enabled, RX enabled.
+#   loopback_prbs : compatibility alias for loopback.
 
 set script_dir [file normalize [file dirname [info script]]]
 set repo_root  [file normalize [file join $script_dir ".."]]
@@ -31,12 +31,12 @@ switch -- $mode {
     loopback {
         set fixed_tx_en 1
         set fixed_rx_en 1
-        set fixed_qpsk_mode_sel 0
+        set fixed_qpsk_mode_sel 2
     }
     loopback_prbs {
         set fixed_tx_en 1
         set fixed_rx_en 1
-        set fixed_qpsk_mode_sel 1
+        set fixed_qpsk_mode_sel 2
     }
     default {
         puts "ERROR: unknown mode '$mode'. Expected external_rx, loopback, or loopback_prbs."

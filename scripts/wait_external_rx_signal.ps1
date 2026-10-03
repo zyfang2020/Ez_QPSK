@@ -36,12 +36,7 @@ param(
     [double]$MaxAdcPeakHz = [double]::NaN,
     [double]$AdcBandCenterHz = [double]::NaN,
     [double]$AdcBandWidthHz = [double]::NaN,
-
-    [ValidateSet("", "positive", "negative", "nonzero")]
-    [string]$ExpectNcoSign = "",
-    [int]$MinNcoAbs = -1,
-    [int]$MaxNcoAbs = -1,
-    [switch]$CheckGrayCycle,
+    [int]$MinSyncCount = -1,
 
     [string[]]$ExistingCsv = @()
 )
@@ -182,17 +177,8 @@ $fullArgs = @()
 if ($NoProgram -or !$ProgramEachAttempt) {
     $fullArgs += "-NoProgram"
 }
-if ($CheckGrayCycle) {
-    $fullArgs += "-CheckGrayCycle"
-}
-if ($ExpectNcoSign -ne "") {
-    $fullArgs += @("-ExpectNcoSign", $ExpectNcoSign)
-}
-if ($MinNcoAbs -ge 0) {
-    $fullArgs += @("-MinNcoAbs", "$MinNcoAbs")
-}
-if ($MaxNcoAbs -ge 0) {
-    $fullArgs += @("-MaxNcoAbs", "$MaxNcoAbs")
+if ($MinSyncCount -ge 0) {
+    $fullArgs += @("-MinSyncCount", "$MinSyncCount")
 }
 $fullArgs = Add-CommonArgs -BaseArgs $fullArgs -RepeatCount $FullRepeat
 

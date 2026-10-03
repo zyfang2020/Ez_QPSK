@@ -578,6 +578,10 @@ RRC IP 同样没有 reset/ACLKEN。reset 或 `en=0` 后必须按 accepted valid
 
 signal_present 必须有迟滞。门限数值允许作为 parameter 暴露，但默认值只能由顶层统一设置，小模块不得自适应修改。
 
+当前实现把输入缩放、平方、功率 IIR 与增益更新拆成独立时序级，
+`s_valid -> m_valid` 固定为 2 clocks；功率与增益反馈使用 5 级 valid tag，
+并在下一个输出样本前提交。后级只能以 `m_valid` 采样，不得假定组合直通。
+
 ### 9.7 rx_farrow_interp
 
 职责：
@@ -622,6 +626,10 @@ mu 表示 s_0 与 s_p1 之间的位置：
     c_p2 =  (mu+1)*mu*(mu-1)/6
 
 所有系数和乘积使用固定点实现，不得使用 real。
+
+当前 Horner 插值器为固定 11-clock valid 流水。末级对称舍入除法保持精确
+`/1536` 语义：先计算 `(abs(value)+768)>>9`，再用 reciprocal multiply 精确
+完成 unsigned `/3`，最后恢复符号并饱和到 18 bit。
 
 ### 9.8 rx_timing_gardner
 
@@ -693,6 +701,10 @@ PI 初值为捕获 `KP_SHIFT=16, KI_SHIFT=26`，跟踪
 输出到 Q16.16 interval 前对称舍入，以免每次微小修正被丢弃。
 向无符号 32-bit 时间戳加有符号修正时，必须先显式符号扩展到 32 bit，
 再做模加法。
+
+当前 TED、功率统计、PI 与 interval 更新使用 6 级反馈流水；symbol-rate
+`m_i/m_q/m_valid` 仍在 early/mid/late triplet 完成时输出。反馈状态依靠当前
+约 50 个 100 MHz clocks 的相邻 symbol 间隔，在下一次调度使用前完成提交。
 
 ### 9.9 rx_carrier_recovery
 
@@ -772,6 +784,11 @@ carrier_lock 至少检查：
 锁定必须使用独立的进入/退出门限及连续计数形成迟滞。acquisition 只有在
 残余频率已经进入 tracking 的可靠捕获范围后才允许置锁；tracking 中不得
 把 Costas 积分步长当作独立残余频率测量。
+
+当前 carrier 数学在 DDS 输出之后使用 14 级 valid/tag 流水，依次隔离复数
+旋转、四次方、归一化、差分鉴频和环路状态更新；结合 6-clock DDS wrapper，
+`s_valid -> m_valid` 固定为 20 clocks。`track_mode`、旋转结果和 lock metric
+必须与同一 transaction 的 valid 对齐。
 
 ### 9.10 rx_qpsk_slicer
 

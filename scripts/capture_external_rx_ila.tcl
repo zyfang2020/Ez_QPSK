@@ -1,5 +1,5 @@
 #!/usr/bin/env tclsh
-# Capture external-RX ILA data to CSV for rx_demod_dbg_bus decoding.
+# Capture external-RX ILA data to CSV for ADC and public RX status decoding.
 #
 # Usage:
 #   vivado -mode batch -source scripts/capture_external_rx_ila.tcl
@@ -275,10 +275,19 @@ puts "INFO: selected ILA: $ila"
 set probes [get_hw_probes -quiet -of_objects $ila]
 puts "INFO: hardware probes: $probes"
 
-set demod_probes [get_hw_probes -quiet -of_objects $ila *rx_demod_dbg_bus*]
-set probe2_candidates [get_hw_probes -quiet -of_objects $ila *probe2*]
-if {([llength $demod_probes] == 0) && ([llength $probe2_candidates] == 0)} {
-    puts "WARNING: did not find a probe name matching rx_demod_dbg_bus/probe2; capture will still proceed."
+foreach {signal_name fallback_probe} {
+    adc_data probe0
+    dac_data probe1
+    rx_sym   probe2
+    rx_valid probe3
+    rx_lock  probe4
+    rx_sync  probe5
+} {
+    set named [get_hw_probes -quiet -of_objects $ila *${signal_name}*]
+    set fallback [get_hw_probes -quiet -of_objects $ila *${fallback_probe}*]
+    if {([llength $named] == 0) && ([llength $fallback] == 0)} {
+        puts "WARNING: did not find a probe matching ${signal_name}/${fallback_probe}; decoding may fail."
+    }
 }
 
 if {$warmup_ms > 0} {

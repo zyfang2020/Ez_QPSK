@@ -59,6 +59,65 @@ reg signed [17:0] m_i_reg;
 reg signed [17:0] m_q_reg;
 reg m_valid_reg;
 
+// Carrier math is deliberately pipelined.  At the nominal 100 MHz sample
+// clock the Gardner output presents one symbol every 50 clocks, so this fixed
+// pipeline completes well before the next symbol while keeping every
+// multiplier/add/normalize boundary to a single, short timing stage.
+reg [13:0] pipeline_valid;
+reg [13:0] pipeline_track_mode;
+
+reg signed [33:0] p0_rot_ic;
+reg signed [33:0] p0_rot_qs;
+reg signed [33:0] p0_rot_qc;
+reg signed [33:0] p0_rot_is;
+reg signed [34:0] p1_rot_i_sum;
+reg signed [34:0] p1_rot_q_sum;
+reg signed [17:0] p2_rot_i;
+reg signed [17:0] p2_rot_q;
+
+reg signed [23:0] p3_acq_i2;
+reg signed [23:0] p3_acq_q2;
+reg signed [23:0] p3_acq_iq;
+reg signed [24:0] p4_x2_re;
+reg signed [24:0] p4_x2_im;
+reg signed [49:0] p5_x2_re2;
+reg signed [49:0] p5_x2_im2;
+reg signed [49:0] p5_x2_reim;
+reg signed [50:0] p6_z4_re_raw;
+reg signed [50:0] p6_z4_im_raw;
+reg signed [50:0] p7_z4_re_raw;
+reg signed [50:0] p7_z4_im_raw;
+reg        [51:0] p7_z4_block_abs;
+reg signed [50:0] p8_z4_re_raw;
+reg signed [50:0] p8_z4_im_raw;
+reg         [5:0] p8_z4_block_msb;
+reg signed [31:0] p9_z4_re;
+reg signed [31:0] p9_z4_im;
+
+reg signed [63:0] p10_z_cross_a;
+reg signed [63:0] p10_z_cross_b;
+reg               p10_have_prev_z4;
+reg signed [64:0] p11_frequency_discriminator;
+reg               p11_have_prev_z4;
+reg signed [32:0] p12_residual_frequency_error;
+reg signed [32:0] p12_acq_frequency_step;
+reg signed [18:0] p12_costas_error;
+reg        [18:0] p12_constellation_magnitude;
+reg               p12_have_prev_z4;
+reg signed [31:0] p13_frequency_next;
+reg signed [32:0] p13_acquisition_phase_correction;
+reg signed [32:0] p13_phase_loop_correction;
+reg        [32:0] p13_residual_freq_abs;
+reg        [18:0] p13_costas_abs;
+reg        [18:0] p13_constellation_magnitude;
+reg signed [17:0] p13_rot_i;
+reg signed [17:0] p13_rot_q;
+reg               p13_have_prev_z4;
+
+reg signed [17:0] rot_i_delay [0:9];
+reg signed [17:0] rot_q_delay [0:9];
+integer pipeline_index;
+
 wire signed [15:0] dds_cos;
 wire signed [15:0] dds_sin;
 wire [36:0] dds_tag;
@@ -84,16 +143,6 @@ rx_dds_wrapper #(
 wire aligned_track_mode = dds_tag[36];
 wire signed [17:0] aligned_i = $signed(dds_tag[35:18]);
 wire signed [17:0] aligned_q = $signed(dds_tag[17:0]);
-
-// exp(-j*phi): I = I*cos + Q*sin, Q = Q*cos - I*sin.
-wire signed [33:0] rot_ic = aligned_i * dds_cos;
-wire signed [33:0] rot_qs = aligned_q * dds_sin;
-wire signed [33:0] rot_qc = aligned_q * dds_cos;
-wire signed [33:0] rot_is = aligned_i * dds_sin;
-wire signed [34:0] rot_i_sum = $signed({rot_ic[33], rot_ic})
-                              + $signed({rot_qs[33], rot_qs});
-wire signed [34:0] rot_q_sum = $signed({rot_qc[33], rot_qc})
-                              - $signed({rot_is[33], rot_is});
 
 function signed [35:0] round_q15;
     input signed [34:0] value;
@@ -207,97 +256,158 @@ function signed [31:0] normalize_z4;
     end
 endfunction
 
-wire signed [35:0] rot_i_rounded = round_q15(rot_i_sum);
-wire signed [35:0] rot_q_rounded = round_q15(rot_q_sum);
-wire signed [17:0] rot_i = saturate18(rot_i_rounded);
-wire signed [17:0] rot_q = saturate18(rot_q_rounded);
+// The discriminator observes the residual after the current NCO rotation.
+// Each named register below is an intentional timing boundary.  Invalid slots
+// may contain arbitrary data; pipeline_valid is the sole transaction marker.
+wire signed [11:0] p2_acq_i = p2_rot_i >>> 6;
+wire signed [11:0] p2_acq_q = p2_rot_q >>> 6;
+wire signed [24:0] p3_x2_re = $signed({p3_acq_i2[23], p3_acq_i2})
+                             - $signed({p3_acq_q2[23], p3_acq_q2});
+wire signed [24:0] p3_x2_im = $signed({p3_acq_iq[23], p3_acq_iq}) <<< 1;
+wire signed [50:0] p5_z4_re_raw = $signed({p5_x2_re2[49], p5_x2_re2})
+                                 - $signed({p5_x2_im2[49], p5_x2_im2});
+wire signed [50:0] p5_z4_im_raw = $signed({p5_x2_reim[49], p5_x2_reim}) <<< 1;
+wire [51:0] p6_z4_re_abs = p6_z4_re_raw[50]
+                         ? -$signed({p6_z4_re_raw[50], p6_z4_re_raw})
+                         :  $signed({1'b0, p6_z4_re_raw});
+wire [51:0] p6_z4_im_abs = p6_z4_im_raw[50]
+                         ? -$signed({p6_z4_im_raw[50], p6_z4_im_raw})
+                         :  $signed({1'b0, p6_z4_im_raw});
+wire [51:0] p6_z4_block_abs = (p6_z4_re_abs >= p6_z4_im_abs)
+                            ? p6_z4_re_abs : p6_z4_im_abs;
+wire signed [64:0] p10_frequency_discriminator =
+                                      $signed({p10_z_cross_a[63], p10_z_cross_a})
+                                    - $signed({p10_z_cross_b[63], p10_z_cross_b});
+wire signed [18:0] p11_costas_error =
+              (rot_i_delay[8][17] ? -$signed({rot_q_delay[8][17], rot_q_delay[8]})
+                                   :  $signed({rot_q_delay[8][17], rot_q_delay[8]}))
+            - (rot_q_delay[8][17] ? -$signed({rot_i_delay[8][17], rot_i_delay[8]})
+                                   :  $signed({rot_i_delay[8][17], rot_i_delay[8]}));
+wire [17:0] p11_rot_i_abs = abs18(rot_i_delay[8]);
+wire [17:0] p11_rot_q_abs = abs18(rot_q_delay[8]);
+wire [18:0] p11_constellation_magnitude = {1'b0, p11_rot_i_abs}
+                                           + {1'b0, p11_rot_q_abs};
 
-// The discriminator must observe the residual after the current NCO rotation.
-// Using the uncorrected input here would leave a constant error after frequency
-// correction and integrate the frequency word into its rail.
-// Scale before the fourth power to constrain the multiplier widths.
-wire signed [11:0] acq_i = rot_i >>> 6;
-wire signed [11:0] acq_q = rot_q >>> 6;
-wire signed [23:0] acq_i2 = acq_i * acq_i;
-wire signed [23:0] acq_q2 = acq_q * acq_q;
-wire signed [23:0] acq_iq = acq_i * acq_q;
-wire signed [24:0] x2_re = $signed({acq_i2[23], acq_i2})
-                          - $signed({acq_q2[23], acq_q2});
-wire signed [24:0] x2_im = $signed({acq_iq[23], acq_iq}) <<< 1;
-wire signed [49:0] x2_re2 = x2_re * x2_re;
-wire signed [49:0] x2_im2 = x2_im * x2_im;
-wire signed [49:0] x2_reim = x2_re * x2_im;
-wire signed [50:0] z4_re_raw = $signed({x2_re2[49], x2_re2})
-                              - $signed({x2_im2[49], x2_im2});
-wire signed [50:0] z4_im_raw = $signed({x2_reim[49], x2_reim}) <<< 1;
-wire [51:0] z4_re_abs = z4_re_raw[50]
-                      ? -$signed({z4_re_raw[50], z4_re_raw})
-                      :  $signed({1'b0, z4_re_raw});
-wire [51:0] z4_im_abs = z4_im_raw[50]
-                      ? -$signed({z4_im_raw[50], z4_im_raw})
-                      :  $signed({1'b0, z4_im_raw});
-wire [51:0] z4_block_abs = (z4_re_abs >= z4_im_abs) ? z4_re_abs : z4_im_abs;
-wire [5:0] z4_block_msb = leading_one52(z4_block_abs);
-wire signed [31:0] z4_re = normalize_z4(z4_re_raw, z4_block_msb);
-wire signed [31:0] z4_im = normalize_z4(z4_im_raw, z4_block_msb);
+wire signed [32:0] p12_costas_error_ext =
+                                  $signed({{14{p12_costas_error[18]}}, p12_costas_error});
+wire signed [32:0] p12_tracking_frequency_step =
+                                  $signed(p12_costas_error) >>> TRACK_KI_SHIFT;
+wire signed [32:0] p12_selected_frequency_step = pipeline_track_mode[12]
+                                  ? p12_tracking_frequency_step
+                                  : p12_acq_frequency_step;
+wire signed [33:0] p12_frequency_candidate =
+                                  $signed({frequency_word[31], frequency_word})
+                                + $signed({p12_selected_frequency_step[32],
+                                           p12_selected_frequency_step});
+wire signed [32:0] p12_acquisition_phase_correction =
+                                  p12_costas_error_ext <<< ACQ_KP_SHIFT;
+wire signed [32:0] p12_tracking_phase_correction =
+                                  p12_costas_error_ext <<< TRACK_KP_SHIFT;
 
-// imag(z[k] * conj(z[k-1])) is positive for a positive residual frequency.
-// Normalizing each z^4 vector changes only its positive scalar gain, so the
-// discriminator sign and phase characteristic are preserved without division.
-wire signed [63:0] z_cross_a = z4_im * prev_z4_re;
-wire signed [63:0] z_cross_b = z4_re * prev_z4_im;
-wire signed [64:0] frequency_discriminator = $signed({z_cross_a[63], z_cross_a})
-                                           - $signed({z_cross_b[63], z_cross_b});
-wire signed [32:0] residual_frequency_error = saturate_acq_step(
-                                      frequency_discriminator >>> RESIDUAL_DISC_SHIFT);
-wire signed [32:0] acq_frequency_step = saturate_acq_step(
-                                      frequency_discriminator >>> ACQ_DISC_SHIFT);
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        pipeline_valid      <= 14'd0;
+        pipeline_track_mode <= 14'd0;
+    end else if (!en || clear) begin
+        pipeline_valid      <= 14'd0;
+        pipeline_track_mode <= 14'd0;
+    end else begin
+        pipeline_valid      <= {pipeline_valid[12:0], dds_valid};
+        pipeline_track_mode <= {pipeline_track_mode[12:0], aligned_track_mode};
+    end
+end
 
-wire signed [18:0] costas_error = (rot_i[17] ? -$signed({rot_q[17], rot_q})
-                                               :  $signed({rot_q[17], rot_q}))
-                                - (rot_q[17] ? -$signed({rot_i[17], rot_i})
-                                               :  $signed({rot_i[17], rot_i}));
-wire signed [32:0] costas_error_ext = $signed({{14{costas_error[18]}}, costas_error});
-wire signed [32:0] tracking_frequency_step = $signed(costas_error) >>> TRACK_KI_SHIFT;
-wire signed [32:0] selected_frequency_step = aligned_track_mode
-                                               ? tracking_frequency_step
-                                               : acq_frequency_step;
-wire signed [33:0] frequency_candidate = $signed({frequency_word[31], frequency_word})
-                                       + $signed({selected_frequency_step[32], selected_frequency_step});
-wire signed [31:0] frequency_next = saturate_frequency(frequency_candidate);
-// Acquisition still needs a wide phase loop so arbitrary initial phase can
-// satisfy the phase-lock metric before the manager switches to tracking.
-// Extend before shifting: a Verilog shift retains the left operand width, so
-// shifting the original 19-bit error would discard high bits and can flip sign.
-wire signed [32:0] acquisition_phase_correction =
-                                          costas_error_ext <<< ACQ_KP_SHIFT;
-wire signed [32:0] tracking_phase_correction =
-                                          costas_error_ext <<< TRACK_KP_SHIFT;
-wire signed [32:0] phase_loop_correction = aligned_track_mode
-                                          ? tracking_phase_correction
-                                          : acquisition_phase_correction;
+always @(posedge clk) begin
+    // p0: four independent rotation products.
+    p0_rot_ic <= aligned_i * dds_cos;
+    p0_rot_qs <= aligned_q * dds_sin;
+    p0_rot_qc <= aligned_q * dds_cos;
+    p0_rot_is <= aligned_i * dds_sin;
+
+    // p1/p2: rotation add/subtract, then rounding and saturation.
+    p1_rot_i_sum <= $signed({p0_rot_ic[33], p0_rot_ic})
+                  + $signed({p0_rot_qs[33], p0_rot_qs});
+    p1_rot_q_sum <= $signed({p0_rot_qc[33], p0_rot_qc})
+                  - $signed({p0_rot_is[33], p0_rot_is});
+    p2_rot_i <= saturate18(round_q15(p1_rot_i_sum));
+    p2_rot_q <= saturate18(round_q15(p1_rot_q_sum));
+
+    // p3--p6: x^2 followed by x^4, with every multiplier layer registered.
+    p3_acq_i2 <= p2_acq_i * p2_acq_i;
+    p3_acq_q2 <= p2_acq_q * p2_acq_q;
+    p3_acq_iq <= p2_acq_i * p2_acq_q;
+    p4_x2_re <= p3_x2_re;
+    p4_x2_im <= p3_x2_im;
+    p5_x2_re2 <= p4_x2_re * p4_x2_re;
+    p5_x2_im2 <= p4_x2_im * p4_x2_im;
+    p5_x2_reim <= p4_x2_re * p4_x2_im;
+    p6_z4_re_raw <= p5_z4_re_raw;
+    p6_z4_im_raw <= p5_z4_im_raw;
+
+    // p7--p9: block magnitude, leading-one search, and shared normalization.
+    p7_z4_re_raw <= p6_z4_re_raw;
+    p7_z4_im_raw <= p6_z4_im_raw;
+    p7_z4_block_abs <= p6_z4_block_abs;
+    p8_z4_re_raw <= p7_z4_re_raw;
+    p8_z4_im_raw <= p7_z4_im_raw;
+    p8_z4_block_msb <= leading_one52(p7_z4_block_abs);
+    p9_z4_re <= normalize_z4(p8_z4_re_raw, p8_z4_block_msb);
+    p9_z4_im <= normalize_z4(p8_z4_im_raw, p8_z4_block_msb);
+
+    // p10/p11: differential fourth-power discriminator.
+    p10_z_cross_a <= p9_z4_im * prev_z4_re;
+    p10_z_cross_b <= p9_z4_re * prev_z4_im;
+    p10_have_prev_z4 <= have_prev_z4;
+    p11_frequency_discriminator <= p10_frequency_discriminator;
+    p11_have_prev_z4 <= p10_have_prev_z4;
+
+    // p12: constant scaling/saturation plus Costas and magnitude metrics.
+    p12_residual_frequency_error <= saturate_acq_step(
+                         p11_frequency_discriminator >>> RESIDUAL_DISC_SHIFT);
+    p12_acq_frequency_step <= saturate_acq_step(
+                         p11_frequency_discriminator >>> ACQ_DISC_SHIFT);
+    p12_costas_error <= p11_costas_error;
+    p12_constellation_magnitude <= p11_constellation_magnitude;
+    p12_have_prev_z4 <= p11_have_prev_z4;
+
+    // p13: NCO candidate and proportional correction.  State is committed in
+    // the sequential control block on the following clock.
+    p13_frequency_next <= saturate_frequency(p12_frequency_candidate);
+    p13_acquisition_phase_correction <= p12_acquisition_phase_correction;
+    p13_phase_loop_correction <= pipeline_track_mode[12]
+                               ? p12_tracking_phase_correction
+                               : p12_acquisition_phase_correction;
+    p13_residual_freq_abs <= abs33(p12_residual_frequency_error);
+    p13_costas_abs <= abs19(p12_costas_error);
+    p13_constellation_magnitude <= p12_constellation_magnitude;
+    p13_rot_i <= rot_i_delay[9];
+    p13_rot_q <= rot_q_delay[9];
+    p13_have_prev_z4 <= p12_have_prev_z4;
+
+    rot_i_delay[0] <= p2_rot_i;
+    rot_q_delay[0] <= p2_rot_q;
+    for (pipeline_index = 1; pipeline_index < 10; pipeline_index = pipeline_index + 1) begin
+        rot_i_delay[pipeline_index] <= rot_i_delay[pipeline_index-1];
+        rot_q_delay[pipeline_index] <= rot_q_delay[pipeline_index-1];
+    end
+end
+
 // Acquisition can carry a steady residual frequency in its proportional
-// correction.  Transfer that complete advance into the integrator before
-// entering tracking so the narrow loop starts near the physical CFO.
+// correction.  Transfer that advance into the integrator before tracking.
 wire signed [33:0] frequency_handoff_candidate =
-                         $signed({frequency_next[31], frequency_next})
-                       + $signed({acquisition_phase_correction[32],
-                                  acquisition_phase_correction});
+                         $signed({p13_frequency_next[31], p13_frequency_next})
+                       + $signed({p13_acquisition_phase_correction[32],
+                                  p13_acquisition_phase_correction});
 wire signed [31:0] frequency_handoff_next =
                                           saturate_frequency(frequency_handoff_candidate);
 wire signed [32:0] input_phase_advance = s_valid
                                         ? $signed({frequency_word[31], frequency_word})
                                         : 33'sd0;
 wire signed [32:0] total_phase_advance = input_phase_advance
-                                        + (dds_valid ? phase_loop_correction : 33'sd0);
+                                      + (pipeline_valid[13]
+                                         ? p13_phase_loop_correction : 33'sd0);
 wire signed [32:0] phase_acc_extended = $signed({1'b0, phase_acc});
 wire signed [32:0] phase_acc_next = phase_acc_extended + total_phase_advance;
-wire [32:0] residual_freq_abs = abs33(residual_frequency_error);
-wire [18:0] costas_abs = abs19(costas_error);
-wire [17:0] rot_i_abs = abs18(rot_i);
-wire [17:0] rot_q_abs = abs18(rot_q);
-wire [18:0] constellation_magnitude = {1'b0, rot_i_abs}
-                                         + {1'b0, rot_q_abs};
 wire frequency_at_limit = (frequency_word >= FREQ_LIMIT)
                        || (frequency_word <= -FREQ_LIMIT);
 wire [20:0] phase_lock_off_scaled = {2'b0, phase_error_average} << 2;
@@ -317,7 +427,7 @@ wire lock_hold_good = (freq_error_average <= FREQ_LOCK_OFF_MAX)
 // Fold the proportional phase advance into the frequency integrator before
 // lock so acquisition can leave that phase-dependent equilibrium.
 wire prelock_transfer_good = !track_mode
-                          && !aligned_track_mode
+                          && !pipeline_track_mode[13]
                           && (freq_error_average <= FREQ_LOCK_ON_MAX)
                           && (phase_lock_off_scaled > magnitude_lock_off_scaled)
                           && (magnitude_average >= MAG_LOCK_MIN)
@@ -372,32 +482,39 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         // The frequency word advances when a new symbol is launched into the
-        // DDS.  The phase-loop correction is generated DDS_IP_LATENCY clocks
-        // later and must be applied in both acquisition and tracking modes.
-        if (s_valid || dds_valid) begin
+        // DDS.  The corresponding phase-loop correction is applied when that
+        // symbol reaches the end of the fixed carrier-math pipeline.
+        if (s_valid || pipeline_valid[13]) begin
             // Keep the accumulator explicitly modulo 2^32 while avoiding an
             // implicit unsigned/signed addition.
             phase_acc <= phase_acc_next[31:0];
         end
 
-        if (dds_valid) begin
-            m_i_reg     <= rot_i;
-            m_q_reg     <= rot_q;
-            m_valid_reg <= 1'b1;
-            prev_z4_re  <= z4_re;
-            prev_z4_im  <= z4_im;
+        // Update the differential history as soon as normalized z^4 is ready.
+        // The cross-product stage on this same edge still sees the prior value,
+        // preserving z[k] * conj(z[k-1]) even for back-to-back valid symbols.
+        if (pipeline_valid[9]) begin
+            prev_z4_re   <= p9_z4_re;
+            prev_z4_im   <= p9_z4_im;
+            have_prev_z4 <= 1'b1;
+        end
 
-            if (have_prev_z4) begin
-                frequency_word <= frequency_next;
+        if (pipeline_valid[13]) begin
+            m_i_reg     <= p13_rot_i;
+            m_q_reg     <= p13_rot_q;
+            m_valid_reg <= 1'b1;
+
+            if (p13_have_prev_z4) begin
+                frequency_word <= p13_frequency_next;
                 freq_error_average <= freq_error_average
                                     - (freq_error_average >>> 5)
-                                    + (residual_freq_abs >>> 5);
+                                    + (p13_residual_freq_abs >>> 5);
                 phase_error_average <= phase_error_average
                                      - (phase_error_average >>> 5)
-                                     + (costas_abs >>> 5);
+                                     + (p13_costas_abs >>> 5);
                 magnitude_average <= magnitude_average
                                    - (magnitude_average >>> 5)
-                                   + (constellation_magnitude >>> 5);
+                                   + (p13_constellation_magnitude >>> 5);
 
                 if (!carrier_lock_reg) begin
                     unstable_symbols <= 5'd0;
@@ -448,8 +565,6 @@ always @(posedge clk or negedge rst_n) begin
                         handoff_symbols <= 5'd0;
                     end
                 end
-            end else begin
-                have_prev_z4 <= 1'b1;
             end
         end
     end

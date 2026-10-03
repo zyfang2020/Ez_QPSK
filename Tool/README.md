@@ -18,18 +18,18 @@
 
 ## ILA external RX debug 解码
 
-external RX bitstream 的 BD ILA `probe2` 连接 `rx_demod_dbg_bus[95:0]`。在 Vivado Hardware Manager 中抓取并导出 ILA CSV 后，可运行：
+external RX bitstream 的 BD ILA 直接采集公共 RX 接口：`probe2=rx_sym[1:0]`、`probe3=rx_valid`、`probe4=rx_lock`、`probe5=rx_sync`；`probe0/1` 分别保留 ADC/DAC 原始数据。在 Vivado Hardware Manager 中抓取并导出 ILA CSV 后，可运行：
 
 ```powershell
 python Tool/python/decode_rx_demod_ila.py path\to\ila_export.csv --decoded-csv Tool\data\rx_demod_ila_decoded.csv --summary-json Tool\data\rx_demod_ila_summary.json
 ```
 
-该工具会解出 `nco_freq_corr`、I/Q、lock score、timing phase、phase bin、lock/valid/symbol 和 ADC 采样字段，并打印 lock 比例、最长连续 lock、频偏校正范围和符号统计。
+该工具会解出 ADC、DAC、symbol/valid/lock/sync，打印锁定比例、有效符号统计、同步脉冲计数和 ADC 频谱诊断。
 
-默认按当前工程的 `100 MHz` 采样/NCO 时钟和 `24-bit` 相位累加器，把 `nco_freq_corr` 换算为 Hz，同时输出 ADC 动态范围和简单诊断提示。若后续时钟或 NCO 位宽变化，可加：
+默认按当前工程的 `100 MHz` ILA 采样时钟进行频谱诊断；若采样时钟变化，可加：
 
 ```powershell
-python Tool/python/decode_rx_demod_ila.py path\to\ila_export.csv --sample-rate-hz 100000000 --phase-width 24
+python Tool/python/decode_rx_demod_ila.py path\to\ila_export.csv --sample-rate-hz 100000000
 ```
 
 外部输入第一轮验收可加 `--check-external-rx`，默认检查 `lock_ratio >= 0.50`、`valid_ratio >= 0.005`、`adc_raw_span >= 16`，失败时返回非零，便于把 ILA 抓取结果接入批处理脚本。
@@ -42,7 +42,7 @@ python Tool/python/decode_rx_demod_ila.py path\to\ila_export.csv --sample-rate-h
 powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -SignalOnly -MinAdcAcRms 20 -MinAdcBandPowerRatio 0.5
 ```
 
-`-SignalOnly` 不要求 demod lock，默认只加 `adc_raw_span >= 16`，可再叠加 ADC RMS、频谱峰值和带内能量门槛。第二阶段再去掉 `-SignalOnly`，运行完整 `--check-external-rx` lock/valid 检查；已知残余载波方向时可加 `-ExpectNcoSign positive|negative`。
+`-SignalOnly` 不要求 demod lock，默认只加 `adc_raw_span >= 16`，可再叠加 ADC RMS、频谱峰值和带内能量门槛。第二阶段再去掉 `-SignalOnly`，运行完整 `--check-external-rx` lock/valid 检查；需要确认捕获窗口包含帧头时可加 `-MinSyncCount 1`。
 
 如果正在边接线边调外部源，可用等待脚本轮询第一阶段，信号出现后自动跑完整检查：
 
@@ -52,10 +52,4 @@ powershell -ExecutionPolicy Bypass -File scripts/wait_external_rx_signal.ps1 -Ru
 
 `-MaxAttempts 0` 表示一直等；加 `-MaxAttempts 10 -IntervalSeconds 2` 可以限制等待次数。默认第一次会烧录对应模式，后续轮询和完整检查使用 `-NoProgram`，避免反复重烧。
 
-如果外部源发的是本项目固定 Gray 循环 `00 -> 01 -> 11 -> 10`，可追加：
-
-```powershell
-python Tool/python/decode_rx_demod_ila.py path\to\ila_export.csv --check-external-rx --check-gray-cycle
-```
-
-该检查允许循环起点和方向不确定，默认要求有效符号的 Gray-cycle match ratio 不低于 `0.85`。
+固定帧的 payload 正确性由 `Tool/python/check_rx_chain.py` 端到端回归按同步字和 PRBS7 seed 逐符号检查；板级 ILA 脚本只检查公共状态/结果接口，不再依赖解调器私有调试字段。

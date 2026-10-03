@@ -61,7 +61,7 @@ Vitis GUI/Debug 流程中要确认 `Program FPGA` 使用当前阶段匹配的 bi
 ## 当前边界
 
 - 这里先只做“最小裸机 DMA 接收”
-- PL 侧在线解调已通过 J11/ILA 可观测；当前 PS 裸机示例还不读取或统计在线解调结果
+- PL 侧在线解调已通过 ILA 公共 `symbol/valid/lock/sync` 接口可观测；当前 PS 裸机示例还不读取或统计在线解调结果
 - 暂不引入 Linux / PetaLinux
 - 暂不引入网口发送
 

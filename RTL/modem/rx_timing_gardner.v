@@ -67,6 +67,29 @@ reg signed [17:0] m_i_reg;
 reg signed [17:0] m_q_reg;
 reg m_valid_reg;
 
+// The TED and PI-loop arithmetic is pipelined independently from the symbol
+// output.  A timing event is separated from the next nominal half-symbol event
+// by many sample-clock cycles, so the delayed feedback is committed well before
+// it is consumed by the scheduler while every combinational stage stays short.
+reg [5:0] ted_valid_pipe;
+reg signed [36:0] ted_i_product_p0;
+reg signed [36:0] ted_q_product_p0;
+reg signed [35:0] mid_i_square_p0;
+reg signed [35:0] mid_q_square_p0;
+reg track_mode_p0;
+reg timing_metric_ok_p0;
+reg interval_at_limit_p0;
+reg signed [37:0] ted_error_p1;
+reg [37:0] mid_power_p1;
+reg track_mode_p1;
+reg timing_metric_ok_p1;
+reg interval_at_limit_p1;
+reg signed [37:0] loop_i_step_p2;
+reg signed [37:0] loop_p_step_p2;
+reg signed [35:0] integrator_acc_p3;
+reg signed [37:0] integrator_rounded_p4;
+reg signed [24:0] interval_sum_p5;
+
 wire interp_issue = en && !clear && event_pending && s_valid;
 wire signed [17:0] farrow_i;
 wire signed [17:0] farrow_q;
@@ -97,8 +120,8 @@ wire signed [18:0] ted_delta_q = $signed({previous2_q[17], previous2_q})
                                - $signed({farrow_q[17], farrow_q});
 wire signed [36:0] ted_i_product = ted_delta_i * previous1_i;
 wire signed [36:0] ted_q_product = ted_delta_q * previous1_q;
-wire signed [37:0] ted_error = $signed({ted_i_product[36], ted_i_product})
-                              + $signed({ted_q_product[36], ted_q_product});
+wire signed [35:0] mid_i_square = previous1_i * previous1_i;
+wire signed [35:0] mid_q_square = previous1_q * previous1_q;
 
 // Divide a signed loop error by a power of two with symmetric round-to-nearest.
 // A direct arithmetic right shift rounds negative values toward minus infinity;
@@ -125,11 +148,6 @@ endfunction
 // The loop must therefore reduce the event time/interval rather than increase it.
 // Retain fractional interval corrections instead of rounding each small
 // tracking error to zero before it can accumulate.
-wire signed [37:0] loop_i_step = track_mode ? -round_shift38(ted_error, TRACK_KI_SHIFT - INTEGRATOR_FRAC)
-                                             : -round_shift38(ted_error, ACQ_KI_SHIFT - INTEGRATOR_FRAC);
-wire signed [37:0] loop_p_step = track_mode ? -round_shift38(ted_error, TRACK_KP_SHIFT)
-                                             : -round_shift38(ted_error, ACQ_KP_SHIFT);
-
 function [37:0] abs38;
     input signed [37:0] value;
     begin
@@ -163,31 +181,41 @@ function signed [23:0] clamp_interval;
     end
 endfunction
 
-wire [37:0] ted_abs = abs38(ted_error);
-wire signed [35:0] mid_i_square = previous1_i * previous1_i;
-wire signed [35:0] mid_q_square = previous1_q * previous1_q;
-wire [37:0] mid_power = {2'b0, mid_i_square} + {2'b0, mid_q_square};
-wire signed [38:0] ted_mean_delta = $signed({ted_error[37], ted_error})
-                                  - $signed({ted_mean[37], ted_mean});
 wire timing_metric_ok = (lock_warmup == LOCK_WARMUP)
                      && (mid_power_average >= 38'd4096)
                      && (ted_abs_average <= (mid_power_average << 1))
                      && (abs38(ted_mean) <= (mid_power_average >> 3));
-wire signed [37:0] integrator_sum = $signed({{2{interval_integrator[35]}}, interval_integrator})
-                                  + loop_i_step;
-wire signed [35:0] integrator_acc_next = (integrator_sum > 38'sd67108864)
-                                     ? 36'sd67108864
-                                     : (integrator_sum < -38'sd67108864)
-                                     ? -36'sd67108864 : integrator_sum[35:0];
-wire signed [37:0] integrator_rounded = round_shift38(
-    $signed({{2{integrator_acc_next[35]}}, integrator_acc_next}), INTEGRATOR_FRAC);
-wire signed [23:0] integrator_next = integrator_rounded[23:0];
-wire signed [24:0] interval_sum = $signed({integrator_next[23], integrator_next})
-                                 + $signed({INTERVAL_NOM[23], INTERVAL_NOM});
-wire signed [23:0] interval_next = clamp_interval(interval_sum);
-wire signed [23:0] phase_adjust_next = saturate_integrator(loop_p_step);
 wire interval_at_limit = (interval_reg <= INTERVAL_MIN + 24'sd1)
                       || (interval_reg >= INTERVAL_MAX - 24'sd1);
+wire ted_update_event = farrow_valid && (half_phase == 1'b0)
+                     && (half_history_count == 2'd2);
+wire signed [37:0] ted_error_p0_sum =
+    $signed({ted_i_product_p0[36], ted_i_product_p0})
+  + $signed({ted_q_product_p0[36], ted_q_product_p0});
+wire [37:0] mid_power_p0_sum = {2'b0, mid_i_square_p0}
+                             + {2'b0, mid_q_square_p0};
+wire signed [37:0] loop_i_step_p1 = track_mode_p1
+    ? -round_shift38(ted_error_p1, TRACK_KI_SHIFT - INTEGRATOR_FRAC)
+    : -round_shift38(ted_error_p1, ACQ_KI_SHIFT - INTEGRATOR_FRAC);
+wire signed [37:0] loop_p_step_p1 = track_mode_p1
+    ? -round_shift38(ted_error_p1, TRACK_KP_SHIFT)
+    : -round_shift38(ted_error_p1, ACQ_KP_SHIFT);
+wire [37:0] ted_abs_p1 = abs38(ted_error_p1);
+wire signed [38:0] ted_mean_delta_p1 = $signed({ted_error_p1[37], ted_error_p1})
+                                     - $signed({ted_mean[37], ted_mean});
+wire signed [37:0] integrator_sum_p2 =
+    $signed({{2{interval_integrator[35]}}, interval_integrator})
+  + loop_i_step_p2;
+wire signed [35:0] integrator_acc_next_p2 =
+    (integrator_sum_p2 > 38'sd67108864) ? 36'sd67108864
+  : (integrator_sum_p2 < -38'sd67108864) ? -36'sd67108864
+  : integrator_sum_p2[35:0];
+wire signed [37:0] integrator_rounded_p3 = round_shift38(
+    $signed({{2{integrator_acc_p3[35]}}, integrator_acc_p3}), INTEGRATOR_FRAC);
+wire signed [24:0] interval_sum_p4 =
+    $signed({integrator_rounded_p4[23], integrator_rounded_p4[23:0]})
+  + $signed({INTERVAL_NOM[23], INTERVAL_NOM});
+wire signed [23:0] interval_next_p5 = clamp_interval(interval_sum_p5);
 // Modular timestamp comparison.  The signed subtraction remains valid across
 // the inevitable 32-bit Q16.16 wrap as long as the scheduled event is less
 // than half the counter range away; here it is only about 2.5 samples away.
@@ -224,6 +252,7 @@ always @(posedge clk or negedge rst_n) begin
         m_i_reg            <= 18'sd0;
         m_q_reg            <= 18'sd0;
         m_valid_reg        <= 1'b0;
+        ted_valid_pipe     <= 6'd0;
     end else if (!en || clear) begin
         hist_i_m1          <= 18'sd0;
         hist_i_0           <= 18'sd0;
@@ -254,8 +283,11 @@ always @(posedge clk or negedge rst_n) begin
         m_i_reg            <= 18'sd0;
         m_q_reg            <= 18'sd0;
         m_valid_reg        <= 1'b0;
+        ted_valid_pipe     <= 6'd0;
     end else begin
         m_valid_reg <= 1'b0;
+        ted_valid_pipe[0]   <= ted_update_event;
+        ted_valid_pipe[5:1] <= ted_valid_pipe[4:0];
 
         if (s_valid) begin
             hist_i_m1       <= hist_i_0;
@@ -309,31 +341,63 @@ always @(posedge clk or negedge rst_n) begin
                 m_q_reg     <= previous1_q;
                 m_valid_reg <= 1'b1;
 
-                interval_integrator <= integrator_acc_next;
-                interval_reg <= interval_next;
-                phase_adjust <= phase_adjust_next;
-                ted_abs_average <= ted_abs_average
-                                 - (ted_abs_average >> LOCK_AVG_SHIFT)
-                                 + (ted_abs >> LOCK_AVG_SHIFT);
-                ted_mean <= ted_mean + (ted_mean_delta >>> LOCK_AVG_SHIFT);
-                mid_power_average <= mid_power_average
-                                   - (mid_power_average >> LOCK_AVG_SHIFT)
-                                   + (mid_power >> LOCK_AVG_SHIFT);
-                if (lock_warmup < LOCK_WARMUP)
-                    lock_warmup <= lock_warmup + 1'b1;
-
-                if (timing_metric_ok && !interval_at_limit) begin
-                    if (stable_symbols < LOCK_COUNT) begin
-                        stable_symbols <= stable_symbols + 1'b1;
-                    end
-                    if (stable_symbols == LOCK_COUNT - 1) begin
-                        timing_lock_reg <= 1'b1;
-                    end
-                end else begin
-                    stable_symbols  <= 7'd0;
-                    timing_lock_reg <= 1'b0;
-                end
+                ted_i_product_p0 <= ted_i_product;
+                ted_q_product_p0 <= ted_q_product;
+                mid_i_square_p0  <= mid_i_square;
+                mid_q_square_p0  <= mid_q_square;
+                track_mode_p0     <= track_mode;
+                timing_metric_ok_p0 <= timing_metric_ok;
+                interval_at_limit_p0 <= interval_at_limit;
             end
+        end
+
+        if (ted_valid_pipe[0]) begin
+            ted_error_p1 <= ted_error_p0_sum;
+            mid_power_p1 <= mid_power_p0_sum;
+            track_mode_p1 <= track_mode_p0;
+            timing_metric_ok_p1 <= timing_metric_ok_p0;
+            interval_at_limit_p1 <= interval_at_limit_p0;
+        end
+
+        if (ted_valid_pipe[1]) begin
+            loop_i_step_p2 <= loop_i_step_p1;
+            loop_p_step_p2 <= loop_p_step_p1;
+            ted_abs_average <= ted_abs_average
+                             - (ted_abs_average >> LOCK_AVG_SHIFT)
+                             + (ted_abs_p1 >> LOCK_AVG_SHIFT);
+            ted_mean <= ted_mean + (ted_mean_delta_p1 >>> LOCK_AVG_SHIFT);
+            mid_power_average <= mid_power_average
+                               - (mid_power_average >> LOCK_AVG_SHIFT)
+                               + (mid_power_p1 >> LOCK_AVG_SHIFT);
+            if (lock_warmup < LOCK_WARMUP)
+                lock_warmup <= lock_warmup + 1'b1;
+
+            if (timing_metric_ok_p1 && !interval_at_limit_p1) begin
+                if (stable_symbols < LOCK_COUNT) begin
+                    stable_symbols <= stable_symbols + 1'b1;
+                end
+                if (stable_symbols == LOCK_COUNT - 1) begin
+                    timing_lock_reg <= 1'b1;
+                end
+            end else begin
+                stable_symbols  <= 7'd0;
+                timing_lock_reg <= 1'b0;
+            end
+        end
+
+        if (ted_valid_pipe[2]) begin
+            interval_integrator <= integrator_acc_next_p2;
+            integrator_acc_p3   <= integrator_acc_next_p2;
+            phase_adjust        <= saturate_integrator(loop_p_step_p2);
+        end
+        if (ted_valid_pipe[3]) begin
+            integrator_rounded_p4 <= integrator_rounded_p3;
+        end
+        if (ted_valid_pipe[4]) begin
+            interval_sum_p5 <= interval_sum_p4;
+        end
+        if (ted_valid_pipe[5]) begin
+            interval_reg <= interval_next_p5;
         end
     end
 end

@@ -31,7 +31,9 @@ localparam integer STAGE_W = FARROW_W + GUARD_FRAC;
 localparam integer PRODUCT_W = STAGE_W + 17;
 
 // Horner stages retain GUARD_FRAC fractional bits.  Multiplication by Q0.16
-// mu returns to that guarded format with symmetric round-to-nearest.
+// mu returns to that guarded format with symmetric round-to-nearest.  Each
+// multiply, guarded add, final divide and saturation occupies its own pipeline
+// stage so the interpolator can close timing at the 100 MHz sample clock.
 function signed [STAGE_W-1:0] round_mu_guard;
     input signed [PRODUCT_W-1:0] value;
     reg signed [PRODUCT_W:0] magnitude;
@@ -42,22 +44,6 @@ function signed [STAGE_W-1:0] round_mu_guard;
         end else begin
             magnitude = $signed({value[PRODUCT_W-1], value});
             round_mu_guard = (magnitude + 53'sd32768) >>> 16;
-        end
-    end
-endfunction
-
-// The final operation divides the six-scaled polynomial by six and removes
-// the retained fractional guard bits in one symmetric rounding step.
-function signed [FARROW_W-1:0] round_div6_guard;
-    input signed [STAGE_W-1:0] value;
-    reg signed [STAGE_W:0] magnitude;
-    begin
-        if (value[STAGE_W-1]) begin
-            magnitude = -$signed({value[STAGE_W-1], value});
-            round_div6_guard = -((magnitude + 36'sd768) / 36'sd1536);
-        end else begin
-            magnitude = $signed({value[STAGE_W-1], value});
-            round_div6_guard = (magnitude + 36'sd768) / 36'sd1536;
         end
     end
 endfunction
@@ -109,18 +95,77 @@ wire signed [STAGE_W-1:0] q_b1_guard = $signed({{GUARD_FRAC{q_b1[FARROW_W-1]}}, 
 wire signed [STAGE_W-1:0] q_b2_guard = $signed({{GUARD_FRAC{q_b2[FARROW_W-1]}}, q_b2}) <<< GUARD_FRAC;
 wire signed [STAGE_W-1:0] q_b3_guard = $signed({{GUARD_FRAC{q_b3[FARROW_W-1]}}, q_b3}) <<< GUARD_FRAC;
 
-wire signed [PRODUCT_W-1:0] i_mu3_product = i_b3_guard * mu_signed;
-wire signed [STAGE_W-1:0] i_h2 = i_b2_guard + round_mu_guard(i_mu3_product);
-wire signed [PRODUCT_W-1:0] i_mu2_product = i_h2 * mu_signed;
-wire signed [STAGE_W-1:0] i_h1 = i_b1_guard + round_mu_guard(i_mu2_product);
-wire signed [PRODUCT_W-1:0] i_mu1_product = i_h1 * mu_signed;
-wire signed [FARROW_W-1:0] i_value = round_div6_guard(i_b0_guard + round_mu_guard(i_mu1_product));
-wire signed [PRODUCT_W-1:0] q_mu3_product = q_b3_guard * mu_signed;
-wire signed [STAGE_W-1:0] q_h2 = q_b2_guard + round_mu_guard(q_mu3_product);
-wire signed [PRODUCT_W-1:0] q_mu2_product = q_h2 * mu_signed;
-wire signed [STAGE_W-1:0] q_h1 = q_b1_guard + round_mu_guard(q_mu2_product);
-wire signed [PRODUCT_W-1:0] q_mu1_product = q_h1 * mu_signed;
-wire signed [FARROW_W-1:0] q_value = round_div6_guard(q_b0_guard + round_mu_guard(q_mu1_product));
+reg signed [STAGE_W-1:0] s0_i_b0;
+reg signed [STAGE_W-1:0] s0_i_b1;
+reg signed [STAGE_W-1:0] s0_i_b2;
+reg signed [STAGE_W-1:0] s0_i_b3;
+reg signed [STAGE_W-1:0] s0_q_b0;
+reg signed [STAGE_W-1:0] s0_q_b1;
+reg signed [STAGE_W-1:0] s0_q_b2;
+reg signed [STAGE_W-1:0] s0_q_b3;
+reg signed [16:0] s0_mu;
+
+reg signed [PRODUCT_W-1:0] s1_i_mu3_product;
+reg signed [PRODUCT_W-1:0] s1_q_mu3_product;
+reg signed [STAGE_W-1:0] s1_i_b0;
+reg signed [STAGE_W-1:0] s1_i_b1;
+reg signed [STAGE_W-1:0] s1_i_b2;
+reg signed [STAGE_W-1:0] s1_q_b0;
+reg signed [STAGE_W-1:0] s1_q_b1;
+reg signed [STAGE_W-1:0] s1_q_b2;
+reg signed [16:0] s1_mu;
+
+reg signed [STAGE_W-1:0] s2_i_h2;
+reg signed [STAGE_W-1:0] s2_q_h2;
+reg signed [STAGE_W-1:0] s2_i_b0;
+reg signed [STAGE_W-1:0] s2_i_b1;
+reg signed [STAGE_W-1:0] s2_q_b0;
+reg signed [STAGE_W-1:0] s2_q_b1;
+reg signed [16:0] s2_mu;
+
+reg signed [PRODUCT_W-1:0] s3_i_mu2_product;
+reg signed [PRODUCT_W-1:0] s3_q_mu2_product;
+reg signed [STAGE_W-1:0] s3_i_b0;
+reg signed [STAGE_W-1:0] s3_i_b1;
+reg signed [STAGE_W-1:0] s3_q_b0;
+reg signed [STAGE_W-1:0] s3_q_b1;
+reg signed [16:0] s3_mu;
+
+reg signed [STAGE_W-1:0] s4_i_h1;
+reg signed [STAGE_W-1:0] s4_q_h1;
+reg signed [STAGE_W-1:0] s4_i_b0;
+reg signed [STAGE_W-1:0] s4_q_b0;
+reg signed [16:0] s4_mu;
+
+reg signed [PRODUCT_W-1:0] s5_i_mu1_product;
+reg signed [PRODUCT_W-1:0] s5_q_mu1_product;
+reg signed [STAGE_W-1:0] s5_i_b0;
+reg signed [STAGE_W-1:0] s5_q_b0;
+
+reg signed [STAGE_W-1:0] s6_i_sum;
+reg signed [STAGE_W-1:0] s6_q_sum;
+reg [STAGE_W:0] s7_i_magnitude;
+reg [STAGE_W:0] s7_q_magnitude;
+reg s7_i_negative;
+reg s7_q_negative;
+reg [25:0] s8_i_scaled;
+reg [25:0] s8_q_scaled;
+reg s8_i_negative;
+reg s8_q_negative;
+(* use_dsp = "yes" *) reg [57:0] s9_i_magic_product;
+(* use_dsp = "yes" *) reg [57:0] s9_q_magic_product;
+reg s9_i_negative;
+reg s9_q_negative;
+reg signed [FARROW_W-1:0] s10_i_value;
+reg signed [FARROW_W-1:0] s10_q_value;
+reg [10:0] valid_pipe;
+
+wire signed [STAGE_W:0] s6_i_extended = {s6_i_sum[STAGE_W-1], s6_i_sum};
+wire signed [STAGE_W:0] s6_q_extended = {s6_q_sum[STAGE_W-1], s6_q_sum};
+wire [STAGE_W:0] s6_i_abs = s6_i_sum[STAGE_W-1] ? -s6_i_extended
+                                                 :  s6_i_extended;
+wire [STAGE_W:0] s6_q_abs = s6_q_sum[STAGE_W-1] ? -s6_q_extended
+                                                 :  s6_q_extended;
 
 reg signed [17:0] i_reg;
 reg signed [17:0] q_reg;
@@ -131,15 +176,107 @@ always @(posedge clk or negedge rst_n) begin
         i_reg     <= 18'sd0;
         q_reg     <= 18'sd0;
         valid_reg <= 1'b0;
+        valid_pipe <= 11'd0;
     end else if (!en) begin
         i_reg     <= 18'sd0;
         q_reg     <= 18'sd0;
         valid_reg <= 1'b0;
+        valid_pipe <= 11'd0;
     end else begin
-        valid_reg <= s_valid;
+        valid_pipe[0]   <= s_valid;
+        valid_pipe[10:1] <= valid_pipe[9:0];
+        valid_reg        <= valid_pipe[10];
+
         if (s_valid) begin
-            i_reg <= saturate18(i_value);
-            q_reg <= saturate18(q_value);
+            s0_i_b0 <= i_b0_guard;
+            s0_i_b1 <= i_b1_guard;
+            s0_i_b2 <= i_b2_guard;
+            s0_i_b3 <= i_b3_guard;
+            s0_q_b0 <= q_b0_guard;
+            s0_q_b1 <= q_b1_guard;
+            s0_q_b2 <= q_b2_guard;
+            s0_q_b3 <= q_b3_guard;
+            s0_mu   <= mu_signed;
+        end
+        if (valid_pipe[0]) begin
+            s1_i_mu3_product <= s0_i_b3 * s0_mu;
+            s1_q_mu3_product <= s0_q_b3 * s0_mu;
+            s1_i_b0 <= s0_i_b0;
+            s1_i_b1 <= s0_i_b1;
+            s1_i_b2 <= s0_i_b2;
+            s1_q_b0 <= s0_q_b0;
+            s1_q_b1 <= s0_q_b1;
+            s1_q_b2 <= s0_q_b2;
+            s1_mu   <= s0_mu;
+        end
+        if (valid_pipe[1]) begin
+            s2_i_h2 <= s1_i_b2 + round_mu_guard(s1_i_mu3_product);
+            s2_q_h2 <= s1_q_b2 + round_mu_guard(s1_q_mu3_product);
+            s2_i_b0 <= s1_i_b0;
+            s2_i_b1 <= s1_i_b1;
+            s2_q_b0 <= s1_q_b0;
+            s2_q_b1 <= s1_q_b1;
+            s2_mu   <= s1_mu;
+        end
+        if (valid_pipe[2]) begin
+            s3_i_mu2_product <= s2_i_h2 * s2_mu;
+            s3_q_mu2_product <= s2_q_h2 * s2_mu;
+            s3_i_b0 <= s2_i_b0;
+            s3_i_b1 <= s2_i_b1;
+            s3_q_b0 <= s2_q_b0;
+            s3_q_b1 <= s2_q_b1;
+            s3_mu   <= s2_mu;
+        end
+        if (valid_pipe[3]) begin
+            s4_i_h1 <= s3_i_b1 + round_mu_guard(s3_i_mu2_product);
+            s4_q_h1 <= s3_q_b1 + round_mu_guard(s3_q_mu2_product);
+            s4_i_b0 <= s3_i_b0;
+            s4_q_b0 <= s3_q_b0;
+            s4_mu   <= s3_mu;
+        end
+        if (valid_pipe[4]) begin
+            s5_i_mu1_product <= s4_i_h1 * s4_mu;
+            s5_q_mu1_product <= s4_q_h1 * s4_mu;
+            s5_i_b0 <= s4_i_b0;
+            s5_q_b0 <= s4_q_b0;
+        end
+        if (valid_pipe[5]) begin
+            s6_i_sum <= s5_i_b0 + round_mu_guard(s5_i_mu1_product);
+            s6_q_sum <= s5_q_b0 + round_mu_guard(s5_q_mu1_product);
+        end
+        if (valid_pipe[6]) begin
+            s7_i_magnitude <= s6_i_abs;
+            s7_q_magnitude <= s6_q_abs;
+            s7_i_negative  <= s6_i_sum[STAGE_W-1];
+            s7_q_negative  <= s6_q_sum[STAGE_W-1];
+        end
+        if (valid_pipe[7]) begin
+            // floor((abs(value) + 768) / 1536) is exactly
+            // floor(((abs(value) + 768) >> 9) / 3).
+            s8_i_scaled   <= (s7_i_magnitude + 36'd768) >> 9;
+            s8_q_scaled   <= (s7_q_magnitude + 36'd768) >> 9;
+            s8_i_negative <= s7_i_negative;
+            s8_q_negative <= s7_q_negative;
+        end
+        if (valid_pipe[8]) begin
+            // For every 32-bit unsigned n, floor(n/3) equals
+            // (n * 0xAAAAAAAB) >> 33.  The operands here are only 26 bits.
+            s9_i_magic_product <= s8_i_scaled * 32'hAAAA_AAAB;
+            s9_q_magic_product <= s8_q_scaled * 32'hAAAA_AAAB;
+            s9_i_negative <= s8_i_negative;
+            s9_q_negative <= s8_q_negative;
+        end
+        if (valid_pipe[9]) begin
+            s10_i_value <= s9_i_negative
+                ? -$signed({2'b00, s9_i_magic_product[57:33]})
+                :  $signed({2'b00, s9_i_magic_product[57:33]});
+            s10_q_value <= s9_q_negative
+                ? -$signed({2'b00, s9_q_magic_product[57:33]})
+                :  $signed({2'b00, s9_q_magic_product[57:33]});
+        end
+        if (valid_pipe[10]) begin
+            i_reg <= saturate18(s10_i_value);
+            q_reg <= saturate18(s10_q_value);
         end
     end
 end

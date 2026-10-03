@@ -2,9 +2,10 @@
 # Build a board image for PL-side QPSK demod bring-up.
 #
 # This keeps the existing BD/PS/DMA topology, sets the fixed RTL wrapper to
-# the requested RX mode, includes J11 demod debug pins, connects the existing
-# ILA to FCLK0/probe2 for RX demod debug, runs implementation through
-# bitstream, checks routed timing, and copies .bit/.ltx into artifacts/<mode>.
+# the requested RX mode, connects the public RX result/status signals to the
+# existing ILA, exposes scope-friendly TX/RX bits only for the AX7020 profile,
+# runs implementation through bitstream, checks routed timing, and copies
+# .bit/.ltx into artifacts/<mode>.
 #
 # Usage:
 #   vivado -mode batch -source scripts/run_external_rx_bitstream.tcl
@@ -15,21 +16,20 @@
 #
 # Modes:
 #   external_rx      : AX7020 IO, TX disabled, RX enabled. Single-board/current-board RX.
-#   loopback         : AX7020 IO, TX enabled, RX enabled. Local DAC-to-ADC bring-up.
-#   loopback_prbs    : AX7020 IO, TX PRBS7 enabled, RX enabled.
+#   loopback         : AX7020 IO, TX sync+PRBS blocks enabled, RX enabled.
+#   loopback_prbs    : compatibility alias for loopback.
 #   new_interface_rx : new HS IO, TX disabled, RX enabled. Preferred two-board RX.
-#   original_tx_prbs : original AX7020 IO, TX PRBS7 enabled, RX disabled.
+#   original_tx_prbs : original AX7020 IO, TX sync+PRBS blocks enabled, RX disabled.
 #   original_tx_gray : original AX7020 IO, TX Gray-cycle enabled, RX disabled.
 
 set script_dir [file normalize [file dirname [info script]]]
 set repo_root  [file normalize [file join $script_dir ".."]]
 set xpr_path   [file join $repo_root "Ez_QPSK.xpr"]
 set bd_path    [file join $repo_root "Ez_QPSK.srcs" "sources_1" "bd" "zynq_dma" "zynq_dma.bd"]
-set j11_xdc    [file join $repo_root "Constraints" "pl_comm_top_io_ax7020_j11_debug.xdc"]
 set board_io_helper [file join $script_dir "select_qpsk_board_io_constraints.tcl"]
+set rx_sources_helper [file join $script_dir "add_rx_chain_sources.tcl"]
 set cell_name  "pl_comm_top_fixed_cfg_0"
 set ila_name   "ila_0"
-set demod_dbg_bus_w 96
 
 set mode "external_rx"
 if {[llength $argv] > 0} {
@@ -48,13 +48,13 @@ switch -- $mode {
     loopback {
         set fixed_tx_en 1
         set fixed_rx_en 1
-        set fixed_qpsk_mode_sel 0
+        set fixed_qpsk_mode_sel 2
         set board_profile "ax7020"
     }
     loopback_prbs {
         set fixed_tx_en 1
         set fixed_rx_en 1
-        set fixed_qpsk_mode_sel 1
+        set fixed_qpsk_mode_sel 2
         set board_profile "ax7020"
     }
     new_interface_rx {
@@ -67,7 +67,7 @@ switch -- $mode {
     original_tx_prbs {
         set fixed_tx_en 1
         set fixed_rx_en 0
-        set fixed_qpsk_mode_sel 1
+        set fixed_qpsk_mode_sel 2
         set board_profile "ax7020"
         set artifact_mode "original_tx_prbs"
     }
@@ -85,14 +85,6 @@ switch -- $mode {
 }
 
 set out_dir [file join $repo_root "artifacts" $artifact_mode]
-
-proc add_file_if_missing {fileset_name file_path} {
-    set fs [get_filesets $fileset_name]
-    set existing [get_files -quiet -of_objects $fs [list $file_path]]
-    if {[llength $existing] == 0} {
-        add_files -norecurse -fileset $fileset_name $file_path
-    }
-}
 
 proc require_file {file_path label} {
     if {![file exists $file_path]} {
@@ -142,21 +134,70 @@ proc connect_pin_pair_to_net {pin_a_name pin_b_name net_name} {
 
     set net_obj [get_bd_nets -quiet $net_name]
     if {[llength $net_obj] == 0} {
-        connect_bd_net -net $net_name $pin_a $pin_b
-    } else {
-        set net_pins [get_bd_pins -quiet -of_objects $net_obj]
-        set pin_a_found 0
-        set pin_b_found 0
-        foreach net_pin $net_pins {
-            if {[object_name $net_pin] eq [object_name $pin_a]} {
-                set pin_a_found 1
-            }
-            if {[object_name $net_pin] eq [object_name $pin_b]} {
-                set pin_b_found 1
+        set net_obj [create_bd_net $net_name]
+    }
+    foreach pin_obj [list $pin_a $pin_b] {
+        foreach old_net [get_bd_nets -quiet -of_objects $pin_obj] {
+            if {[object_name $old_net] ne $net_name} {
+                disconnect_bd_net -net $old_net $pin_obj
             }
         }
-        if {!$pin_a_found || !$pin_b_found} {
-            error "BD net $net_name exists but is not connected to both $pin_a_name and $pin_b_name."
+        set pin_nets [get_bd_nets -quiet -of_objects $pin_obj]
+        if {[llength $pin_nets] == 0} {
+            connect_bd_net -net $net_name $pin_obj
+        }
+    }
+}
+
+proc connect_pin_to_port {pin_name port_name net_name} {
+    set pin_obj [get_bd_pins -quiet $pin_name]
+    set port_obj [get_bd_ports -quiet $port_name]
+    if {[llength $pin_obj] == 0} {
+        error "BD pin not found: $pin_name"
+    }
+    if {[llength $port_obj] == 0} {
+        error "BD port not found: $port_name"
+    }
+
+    set net_obj [get_bd_nets -quiet $net_name]
+    if {[llength $net_obj] == 0} {
+        set net_obj [create_bd_net $net_name]
+    }
+    foreach endpoint [list $pin_obj $port_obj] {
+        foreach old_net [get_bd_nets -quiet -of_objects $endpoint] {
+            if {[object_name $old_net] ne $net_name} {
+                disconnect_bd_net -net $old_net $endpoint
+            }
+        }
+        set endpoint_nets [get_bd_nets -quiet -of_objects $endpoint]
+        if {[llength $endpoint_nets] == 0} {
+            connect_bd_net -net $net_name $endpoint
+        }
+    }
+}
+
+proc remove_legacy_rx_debug_bd {} {
+    foreach net_name {
+        pl_comm_top_fixed_cfg_0_rx_demod_dbg_bus
+        pl_comm_top_fixed_cfg_0_rx_demod_bit
+        pl_comm_top_fixed_cfg_0_rx_demod_lock
+        pl_comm_top_fixed_cfg_0_rx_demod_sym_ser
+        pl_comm_top_fixed_cfg_0_tx_mod_sym_ser
+    } {
+        set net_obj [get_bd_nets -quiet $net_name]
+        if {[llength $net_obj] > 0} {
+            delete_bd_objs $net_obj
+        }
+    }
+    foreach port_name {
+        rx_demod_bit
+        rx_demod_lock
+        rx_demod_sym_ser
+        tx_mod_sym_ser
+    } {
+        set port_obj [get_bd_ports -quiet $port_name]
+        if {[llength $port_obj] > 0} {
+            delete_bd_objs $port_obj
         }
     }
 }
@@ -173,38 +214,75 @@ proc refresh_module_reference_if_possible {cell_name} {
     }
 }
 
-proc ensure_demod_ila_probe {cell_name ila_name bus_width} {
+proc ensure_rx_ila_probes {cell_name ila_name} {
     set ila_obj [get_bd_cells -quiet $ila_name]
     if {[llength $ila_obj] == 0} {
         error "BD ILA cell not found: $ila_name"
     }
 
     set_property -dict [list \
-        CONFIG.C_NUM_OF_PROBES {3} \
-        CONFIG.C_PROBE2_WIDTH $bus_width \
+        CONFIG.C_NUM_OF_PROBES {6} \
+        CONFIG.C_PROBE0_WIDTH {10} \
+        CONFIG.C_PROBE1_WIDTH {12} \
+        CONFIG.C_PROBE2_WIDTH {2} \
+        CONFIG.C_PROBE3_WIDTH {1} \
+        CONFIG.C_PROBE4_WIDTH {1} \
+        CONFIG.C_PROBE5_WIDTH {1} \
     ] $ila_obj
 
-    set bus_pin [get_bd_pins -quiet "${cell_name}/rx_demod_dbg_bus"]
-    if {[llength $bus_pin] == 0} {
-        error "BD cell ${cell_name} does not expose rx_demod_dbg_bus. Refresh the module reference first."
+    foreach {signal_name probe_name} {
+        rx_sym   probe2
+        rx_valid probe3
+        rx_lock  probe4
+        rx_sync  probe5
+    } {
+        if {[llength [get_bd_pins -quiet "${cell_name}/${signal_name}"]] == 0} {
+            error "BD cell ${cell_name} does not expose ${signal_name}. Refresh the module reference first."
+        }
+        if {[llength [get_bd_pins -quiet "${ila_name}/${probe_name}"]] == 0} {
+            error "BD ILA ${ila_name} does not expose ${probe_name}."
+        }
+        connect_pin_pair_to_net "${cell_name}/${signal_name}" \
+                                "${ila_name}/${probe_name}" \
+                                "${cell_name}_${signal_name}"
     }
-    set probe_pin [get_bd_pins -quiet "${ila_name}/probe2"]
-    if {[llength $probe_pin] == 0} {
-        error "BD ILA ${ila_name} does not expose probe2 after C_NUM_OF_PROBES=3."
-    }
-
-    connect_pin_pair_to_net "${cell_name}/rx_demod_dbg_bus" \
-                            "${ila_name}/probe2" \
-                            "${cell_name}_rx_demod_dbg_bus"
     connect_pin_to_net "${ila_name}/clk" "processing_system7_0_FCLK_CLK0"
+}
+
+proc configure_scope_outputs {cell_name board_profile} {
+    foreach signal_name {scope_tx_bit scope_rx_bit} {
+        set pin_name "${cell_name}/${signal_name}"
+        set pin_obj [get_bd_pins -quiet $pin_name]
+        if {[llength $pin_obj] == 0} {
+            error "BD cell ${cell_name} does not expose ${signal_name}. Refresh the module reference first."
+        }
+
+        set net_name "${cell_name}_${signal_name}"
+        set port_obj [get_bd_ports -quiet $signal_name]
+        if {$board_profile eq "ax7020"} {
+            if {[llength $port_obj] == 0} {
+                create_bd_port -dir O $signal_name
+            }
+            connect_pin_to_port $pin_name $signal_name $net_name
+        } else {
+            if {[llength $port_obj] > 0} {
+                delete_bd_objs $port_obj
+            }
+            foreach old_net [get_bd_nets -quiet -of_objects $pin_obj] {
+                delete_bd_objs $old_net
+            }
+        }
+    }
 }
 
 require_file $xpr_path "project"
 require_file $bd_path "BD"
-require_file $j11_xdc "J11 constraint"
 require_file $board_io_helper "board IO constraint helper"
+require_file $rx_sources_helper "RX source helper"
 source $board_io_helper
+source $rx_sources_helper
 
+qpsk_sanitize_closed_xpr $xpr_path
 open_project $xpr_path
 
 if {[llength [get_filesets sources_1]] == 0} {
@@ -228,11 +306,12 @@ if {[llength [get_runs impl_1]] == 0} {
     exit 1
 }
 
-add_file_if_missing sources_1 [file join $repo_root "RTL" "modem" "qpsk_rx_fixed_demod.v"]
-add_file_if_missing constrs_1 $j11_xdc
+qpsk_add_rx_chain_sources $repo_root
+qpsk_remove_legacy_rx_debug_constraint $repo_root
 qpsk_select_board_io_constraints $repo_root $board_profile
 
 open_bd_design $bd_path
+remove_legacy_rx_debug_bd
 refresh_module_reference_if_possible $cell_name
 set cell_obj [get_bd_cells -quiet $cell_name]
 if {[llength $cell_obj] == 0} {
@@ -256,8 +335,14 @@ set_property -dict [list \
     CONFIG.FIXED_QPSK_MODE_SEL $fixed_qpsk_mode_sel \
 ] $cell_obj
 
-if {[catch {ensure_demod_ila_probe $cell_name $ila_name $demod_dbg_bus_w} ila_msg]} {
-    puts "ERROR: RX demod ILA debug setup failed: $ila_msg"
+if {[catch {ensure_rx_ila_probes $cell_name $ila_name} ila_msg]} {
+    puts "ERROR: RX result/status ILA setup failed: $ila_msg"
+    close_project
+    exit 1
+}
+
+if {[catch {configure_scope_outputs $cell_name $board_profile} scope_msg]} {
+    puts "ERROR: scope output setup failed: $scope_msg"
     close_project
     exit 1
 }
@@ -265,7 +350,7 @@ if {[catch {ensure_demod_ila_probe $cell_name $ila_name $demod_dbg_bus_w} ila_ms
 validate_bd_design
 save_bd_design
 generate_target all [get_files $bd_path]
-make_wrapper -files [get_files $bd_path] -top -import
+make_wrapper -files [get_files $bd_path] -top -import -force
 update_compile_order -fileset sources_1
 
 reset_run synth_1
@@ -294,7 +379,38 @@ if {[string first "Complete" $impl_status] < 0} {
 
 open_run impl_1
 set timing_rpt [file join $repo_root "Ez_QPSK.runs" "impl_1" "timing_${artifact_mode}_bitstream.rpt"]
+set io_rpt [file join $repo_root "Ez_QPSK.runs" "impl_1" "io_${artifact_mode}_bitstream.rpt"]
 report_timing_summary -file $timing_rpt
+report_io -file $io_rpt
+
+if {$board_profile eq "ax7020"} {
+    foreach {port_name expected_pin} {
+        scope_tx_bit F17
+        scope_rx_bit F16
+    } {
+        set port_obj [get_ports -quiet $port_name]
+        if {[llength $port_obj] != 1} {
+            puts "ERROR: routed design is missing scope port $port_name."
+            close_project
+            exit 1
+        }
+        set actual_pin [get_property PACKAGE_PIN $port_obj]
+        if {$actual_pin ne $expected_pin} {
+            puts "ERROR: $port_name is routed to package pin '$actual_pin', expected '$expected_pin'."
+            close_project
+            exit 1
+        }
+        puts "INFO: verified scope output $port_name -> package pin $actual_pin"
+    }
+} else {
+    foreach port_name {scope_tx_bit scope_rx_bit} {
+        if {[llength [get_ports -quiet $port_name]] != 0} {
+            puts "ERROR: board profile $board_profile must not expose unverified scope port $port_name."
+            close_project
+            exit 1
+        }
+    }
+}
 
 set setup_paths [get_timing_paths -max_paths 1 -setup]
 set hold_paths  [get_timing_paths -max_paths 1 -hold]
@@ -311,6 +427,10 @@ puts "INFO: $artifact_mode setup slack: $setup_slack ns"
 puts "INFO: $artifact_mode hold slack: $hold_slack ns"
 if {$setup_slack < 0.0 || $hold_slack < 0.0} {
     puts "ERROR: $artifact_mode timing check failed. See $timing_rpt"
+    set existing_bit [file join $out_dir "Ez_QPSK_${artifact_mode}.bit"]
+    if {[file isfile $existing_bit]} {
+        puts "WARNING: existing published bitstream was left unchanged and is not from this build: $existing_bit"
+    }
     close_project
     exit 1
 }

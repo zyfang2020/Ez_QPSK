@@ -46,7 +46,6 @@ param(
     [switch]$SkipTxPsInit,
     [switch]$SkipRxPsInit,
     [switch]$RunFullCheck,
-    [switch]$CheckGrayCycle,
     [switch]$AllowSameHwTarget,
     [switch]$AllowSamePsTarget,
 
@@ -61,10 +60,7 @@ param(
     [double]$MaxAdcPeakHz = [double]::NaN,
     [double]$AdcBandCenterHz = [double]::NaN,
     [double]$AdcBandWidthHz = [double]::NaN,
-    [ValidateSet("", "positive", "negative", "nonzero")]
-    [string]$ExpectNcoSign = "",
-    [int]$MinNcoAbs = -1,
-    [int]$MaxNcoAbs = -1
+    [int]$MinSyncCount = -1
 )
 
 Set-StrictMode -Version Latest
@@ -257,17 +253,8 @@ if ($RunFullCheck) {
         "-FullRepeat", "$FullRepeat",
         "-MinAdcSpan", "$MinAdcSpan"
     ) + $commonCheckArgs
-    if ($CheckGrayCycle) {
-        $stepArgs += "-CheckGrayCycle"
-    }
-    if ($ExpectNcoSign -ne "") {
-        $stepArgs += @("-ExpectNcoSign", $ExpectNcoSign)
-    }
-    if ($MinNcoAbs -ge 0) {
-        $stepArgs += @("-MinNcoAbs", "$MinNcoAbs")
-    }
-    if ($MaxNcoAbs -ge 0) {
-        $stepArgs += @("-MaxNcoAbs", "$MaxNcoAbs")
+    if ($MinSyncCount -ge 0) {
+        $stepArgs += @("-MinSyncCount", "$MinSyncCount")
     }
     Invoke-Step -Label "Wait for RX signal and run full demod check" `
         -Exe "powershell" `
