@@ -42,6 +42,7 @@ if {[llength $argv] > 0} {
 set observe 0
 set ber_io 0
 set ber_selftest 0
+set export_xsa 0
 set fixed_tx_gain_q8 1536
 set custom_artifact_name ""
 for {set arg_idx 1} {$arg_idx < [llength $argv]} {incr arg_idx} {
@@ -105,6 +106,17 @@ switch -- $mode {
         set observe 1
         set ber_io 0
         set artifact_mode "loopback_cw_7m"
+    }
+    unified_ctrl {
+        set fixed_tx_en 1
+        set fixed_rx_en 1
+        set fixed_qpsk_mode_sel 2
+        set board_profile "ax7020"
+        set observe 1
+        set ber_io 1
+        set ber_selftest 0
+        set export_xsa 1
+        set artifact_mode "unified_ctrl"
     }
     new_interface_rx {
         set fixed_tx_en 0
@@ -363,6 +375,34 @@ proc configure_scope_outputs {cell_name board_profile} {
     }
 }
 
+proc ensure_axi_ctrl_bd {cell_name} {
+    set ctrl_intf [get_bd_intf_pins -quiet "${cell_name}/S_AXI_CTRL"]
+    if {[llength $ctrl_intf] == 0} {
+        error "BD cell ${cell_name} does not expose S_AXI_CTRL. Refresh the module reference first."
+    }
+    set periph [get_bd_cells -quiet ps7_0_axi_periph]
+    if {[llength $periph] == 0} {
+        error "BD cell ps7_0_axi_periph not found."
+    }
+    if {[get_property CONFIG.NUM_MI $periph] < 2} {
+        set_property -dict [list CONFIG.NUM_MI {2}] $periph
+    }
+    set m01_intf [get_bd_intf_pins -quiet ps7_0_axi_periph/M01_AXI]
+    if {[llength [get_bd_intf_nets -quiet -of_objects $ctrl_intf]] == 0} {
+        connect_bd_intf_net $m01_intf $ctrl_intf
+    }
+    connect_pin_to_net "ps7_0_axi_periph/M01_ACLK" "processing_system7_0_FCLK_CLK0"
+    connect_pin_to_net "ps7_0_axi_periph/M01_ARESETN" "rst_ps7_0_100M_peripheral_aresetn1"
+    assign_bd_address -quiet
+    set segs [get_bd_addr_segs -quiet -of_objects [get_bd_addr_spaces processing_system7_0/Data] *${cell_name}*]
+    if {[llength $segs] > 0} {
+        set seg [lindex $segs 0]
+        set_property offset 0x43C00000 $seg
+        set_property range  64K        $seg
+        puts "INFO: S_AXI_CTRL mapped at offset=[get_property offset $seg] range=[get_property range $seg]"
+    }
+}
+
 proc configure_ber_outputs {cell_name enabled xdc_path} {
     qpsk_remove_project_file_by_tail constrs_1 [file tail $xdc_path]
     foreach signal_name {ber_data ber_sck ber_nss} {
@@ -461,6 +501,12 @@ if {[catch {configure_scope_outputs $cell_name $board_profile} scope_msg]} {
 configure_ber_outputs $cell_name $ber_io \
     [file join $repo_root "Constraints" "pl_comm_top_io_ax7020_j11_ber.xdc"]
 
+if {[catch {ensure_axi_ctrl_bd $cell_name} axi_msg]} {
+    puts "ERROR: S_AXI_CTRL BD setup failed: $axi_msg"
+    close_project
+    exit 1
+}
+
 validate_bd_design
 save_bd_design
 generate_target all [get_files $bd_path]
@@ -479,8 +525,10 @@ if {[string first "Complete" $synth_status] < 0} {
     exit 1
 }
 
+set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
 reset_run impl_1
-launch_runs impl_1 -to_step write_bitstream -jobs 2
+launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
 
 set impl_status [get_property STATUS [get_runs impl_1]]
@@ -585,6 +633,14 @@ if {[llength $ltx_candidates] > 0} {
 
 file copy -force $timing_rpt [file join $out_dir [file tail $timing_rpt]]
 file copy -force $io_rpt [file join $out_dir [file tail $io_rpt]]
+
+if {$export_xsa} {
+    set xsa_dir [file join $repo_root "artifacts" "xsa"]
+    file mkdir $xsa_dir
+    set xsa_path [file join $xsa_dir "Ez_QPSK_${artifact_mode}.xsa"]
+    write_hw_platform -fixed -include_bit -force -file $xsa_path
+    puts "INFO: exported XSA: $xsa_path"
+}
 
 close_project
 puts "INFO: $artifact_mode bitstream build completed."

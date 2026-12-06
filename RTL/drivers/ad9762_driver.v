@@ -6,7 +6,8 @@
 module ad9762_driver #(
     parameter integer DW = 12,
     parameter integer HOLD_LAST = 0,
-    parameter integer UPDATE_NEGEDGE = 1
+    parameter integer UPDATE_NEGEDGE = 1,
+    parameter [DW-1:0] IDLE_DATA = {1'b1, {(DW-1){1'b0}}} // 2048 = 模拟 0 V 中点
 ) (
     // DAC 时钟域
     input  wire          clk_dac,
@@ -28,26 +29,26 @@ generate
         // 可以为板级走线和器件建立时间留出半个周期裕量。
         always @(negedge clk_dac or negedge rst_n) begin
             if (!rst_n) begin
-                dac_data <= {DW{1'b0}};
+                dac_data <= IDLE_DATA;
             end else begin
                 if (s_valid) begin
                     dac_data <= s_data;
                 end else if (HOLD_LAST == 0) begin
-                    // 无有效输入且不保持时，回零
-                    dac_data <= {DW{1'b0}};
+                    // 无有效输入且不保持时，回模拟 0 V 中点 (IDLE_DATA)
+                    dac_data <= IDLE_DATA;
                 end
             end
         end
     end else begin : g_update_posedge
         always @(posedge clk_dac or negedge rst_n) begin
             if (!rst_n) begin
-                dac_data <= {DW{1'b0}};
+                dac_data <= IDLE_DATA;
             end else begin
                 if (s_valid) begin
                     dac_data <= s_data;
                 end else if (HOLD_LAST == 0) begin
-                    // 无有效输入且不保持时，回零
-                    dac_data <= {DW{1'b0}};
+                    // 无有效输入且不保持时，回模拟 0 V 中点 (IDLE_DATA)
+                    dac_data <= IDLE_DATA;
                 end
             end
         end

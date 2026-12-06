@@ -16,7 +16,8 @@ module qpsk_tx_single_dac #(
     parameter integer SHAPER_SPS = 50,
     parameter integer SHAPER_BETA_SEL = 2, // 0:0.20, 1:0.35, 2:0.50
     parameter integer TX_GAIN_NUM = 6,
-    parameter integer TX_GAIN_Q8 = TX_GAIN_NUM * 256
+    parameter integer TX_GAIN_Q8 = TX_GAIN_NUM * 256,
+    parameter integer USE_CFG_GAIN = 0
 ) (
     input  wire                      clk,
     input  wire                      rst_n,
@@ -25,6 +26,7 @@ module qpsk_tx_single_dac #(
     output wire                      s_ready,
     input  wire [1:0]                cfg_rrc_beta_sel,
     input  wire [PHASE_W-1:0]        cfg_phase_inc,
+    input  wire [15:0]               cfg_tx_gain_q8,
     output wire [DAC_DW-1:0]         m_data,
     output wire                      m_valid,
     input  wire                      m_ready,
@@ -42,15 +44,18 @@ wire                    shp_valid;
 wire                    shp_ready;
 
 localparam integer GAIN_FRAC_BITS = 8;
-localparam signed [15:0] TX_GAIN_Q8_S = TX_GAIN_Q8;
-localparam signed [MIX_W+15:0] GAIN_ROUND = {{(MIX_W+16-GAIN_FRAC_BITS){1'b0}}, 1'b1, {(GAIN_FRAC_BITS-1){1'b0}}};
+localparam signed [16:0] TX_GAIN_Q8_S = {1'b0, TX_GAIN_Q8[15:0]};
+localparam signed [MIX_W+16:0] GAIN_ROUND = {{(MIX_W+17-GAIN_FRAC_BITS){1'b0}}, 1'b1, {(GAIN_FRAC_BITS-1){1'b0}}};
 
-wire signed [MIX_W-1:0] mix_data;
-wire signed [MIX_W+15:0] mix_data_prod;
-wire signed [MIX_W+15:0] mix_data_round;
-wire signed [GAIN_W-1:0] mix_data_gain;
-wire                    mix_valid;
-wire                    mix_ready;
+wire signed [MIX_W-1:0]    mix_data;
+wire signed [16:0]         gain_q8_eff = (USE_CFG_GAIN != 0) ? {1'b0, cfg_tx_gain_q8} : TX_GAIN_Q8_S;
+wire signed [MIX_W+16:0]   mix_data_prod;
+wire signed [MIX_W+16:0]   mix_data_round;
+reg  signed [GAIN_W-1:0]   gain_pipe_data;
+reg                        gain_pipe_valid;
+wire                       gain_pipe_ready;
+wire                       mix_valid;
+wire                       mix_ready;
 
 qpsk_symbol_mapper #(
     .SYM_W(SYM_W),
@@ -103,9 +108,24 @@ iq_nco_upconverter #(
     .m_ready(mix_ready)
 );
 
-assign mix_data_prod  = mix_data * TX_GAIN_Q8_S;
+assign mix_data_prod  = mix_data * gain_q8_eff;
 assign mix_data_round = (mix_data_prod + GAIN_ROUND) >>> GAIN_FRAC_BITS;
-assign mix_data_gain  = mix_data_round[GAIN_W-1:0];
+assign mix_ready      = (!gain_pipe_valid) || gain_pipe_ready;
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        gain_pipe_data  <= {GAIN_W{1'b0}};
+        gain_pipe_valid <= 1'b0;
+    end else if (mix_ready) begin
+        if (mix_valid) begin
+            gain_pipe_data  <= mix_data_round[GAIN_W-1:0];
+            gain_pipe_valid <= 1'b1;
+        end else begin
+            gain_pipe_valid <= 1'b0;
+        end
+    end
+end
+
 assign observe_tx = {s_valid && s_ready, s_sym,
                      map_valid && map_ready, map_i, map_q,
                      shp_valid && shp_ready, shp_i, shp_q};
@@ -116,9 +136,9 @@ signed_to_offset_dac #(
 ) u_signed_to_offset_dac (
     .clk(clk),
     .rst_n(rst_n),
-    .s_data(mix_data_gain),
-    .s_valid(mix_valid),
-    .s_ready(mix_ready),
+    .s_data(gain_pipe_data),
+    .s_valid(gain_pipe_valid),
+    .s_ready(gain_pipe_ready),
     .m_data(m_data),
     .m_valid(m_valid),
     .m_ready(m_ready)

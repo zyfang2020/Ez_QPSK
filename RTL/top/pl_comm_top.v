@@ -39,6 +39,14 @@ module pl_comm_top #(
     input  wire [DAC_DW-1:0]         tx_const_data,
     // TX 源选择: 0=tx_test_pattern, 1=QPSK 调制链
     input  wire                      tx_src_sel,
+    // TX 信号模式: 0=QPSK业务, 1=纯正弦DDS, 2=直流/测试源, 3=静默(0V中点)
+    input  wire [1:0]                tx_sig_mode,
+    // 动态幅频与 BER 控制口
+    input  wire [15:0]               cfg_tx_gain_q8,
+    input  wire [23:0]               cfg_sine_phase_inc,
+    input  wire [DAC_DW-1:0]         cfg_sine_amp,
+    input  wire                      cfg_ber_en,
+    input  wire                      cfg_ber_selftest,
     // QPSK 内部测试源配置
     input  wire                      qpsk_en,
     input  wire [1:0]                qpsk_mode_sel,
@@ -89,11 +97,16 @@ wire [DAC_DW-1:0] tx_qpsk_data;
 wire tx_qpsk_valid;
 wire tx_qpsk_ready;
 
+wire [DAC_DW-1:0] tx_sine_data;
+wire tx_sine_valid;
+wire tx_sine_ready;
+
 wire [DAC_DW-1:0] tx_data;
 wire tx_valid;
 wire tx_ready;
 wire tx_test_path_en;
 wire tx_qpsk_path_en;
+wire tx_sine_path_en;
 
 wire [1:0] qpsk_gen_sym;
 wire qpsk_gen_valid;
@@ -155,13 +168,13 @@ reset_sync u_reset_sync_dac (
     .rst_n_out(rst_n_dac)
 );
 
-// TX: 产生测试数据
+// TX: 产生测试/直流数据
 tx_test_pattern #(
     .DW(DAC_DW)
 ) u_tx_test_pattern (
     .clk(clk_dac),
     .rst_n(rst_n_dac),
-    .en(tx_en & (~tx_src_sel)),
+    .en(tx_test_path_en),
     .mode_sel(tx_mode_sel),
     .cfg_const(tx_const_data),
     .m_data(tx_test_data),
@@ -169,11 +182,26 @@ tx_test_pattern #(
     .m_ready(tx_test_ready)
 );
 
+// TX: 高纯度调频调幅纯正弦波 DDS
+tx_sine_dds #(
+    .DAC_DW(DAC_DW),
+    .PHASE_W(24)
+) u_tx_sine_dds (
+    .clk(clk_dac),
+    .rst_n(rst_n_dac),
+    .en(tx_sine_path_en),
+    .cfg_phase_inc(cfg_sine_phase_inc),
+    .cfg_amp(cfg_sine_amp),
+    .m_data(tx_sine_data),
+    .m_valid(tx_sine_valid),
+    .m_ready(tx_sine_ready)
+);
+
 // TX: QPSK 内部符号源
 qpsk_test_gen u_qpsk_test_gen (
     .clk(clk_dac),
     .rst_n(rst_n_dac),
-    .en(qpsk_en & tx_en & tx_src_sel),
+    .en(tx_qpsk_path_en),
     .mode_sel(qpsk_mode_sel),
     .cfg_sym(qpsk_cfg_sym),
     .m_sym(qpsk_gen_sym),
@@ -227,7 +255,8 @@ qpsk_tx_single_dac #(
     .SHAPER_SPS(50),
     .SHAPER_BETA_SEL(2),
     .TX_GAIN_NUM(6),
-    .TX_GAIN_Q8(TX_GAIN_Q8)
+    .TX_GAIN_Q8(TX_GAIN_Q8),
+    .USE_CFG_GAIN(1)
 ) u_qpsk_tx_single_dac (
     .clk(clk_dac),
     .rst_n(rst_n_dac),
@@ -236,30 +265,36 @@ qpsk_tx_single_dac #(
     .s_ready(qpsk_mux_ready),
     .cfg_rrc_beta_sel(2'd2),
     .cfg_phase_inc(QPSK_TX_PHASE_INC_DEFAULT),
+    .cfg_tx_gain_q8(cfg_tx_gain_q8),
     .m_data(tx_qpsk_data),
     .m_valid(tx_qpsk_valid),
     .m_ready(tx_qpsk_ready),
     .observe_tx(observe_tx)
 );
 
-assign tx_test_path_en = tx_en && (!tx_src_sel);
-assign tx_qpsk_path_en = tx_en && tx_src_sel && qpsk_en;
+assign tx_qpsk_path_en = tx_en && (tx_sig_mode == 2'd0) && tx_src_sel && qpsk_en;
+assign tx_sine_path_en = tx_en && (tx_sig_mode == 2'd1);
+assign tx_test_path_en = tx_en && ((tx_sig_mode == 2'd2) || ((tx_sig_mode == 2'd0) && (!tx_src_sel)));
 
 assign tx_data       = tx_qpsk_path_en ? tx_qpsk_data :
+                       tx_sine_path_en ? tx_sine_data :
                        tx_test_path_en ? tx_test_data :
-                       {DAC_DW{1'b0}};
+                       {1'b1, {(DAC_DW-1){1'b0}}};
 assign tx_valid      = tx_qpsk_path_en ? tx_qpsk_valid :
+                       tx_sine_path_en ? tx_sine_valid :
                        tx_test_path_en ? tx_test_valid :
                        1'b0;
 assign tx_qpsk_ready = tx_qpsk_path_en ? tx_ready : 1'b0;
+assign tx_sine_ready = tx_sine_path_en ? tx_ready : 1'b0;
 assign tx_test_ready = tx_test_path_en ? tx_ready : 1'b0;
 
 // TX: 推送到 DAC
 ad9762_driver #(
     .DW(DAC_DW),
     .UPDATE_NEGEDGE(1),
-    // TX 关闭时希望 DAC 回零（例如 RX 模式）
-    .HOLD_LAST(0)
+    // TX 关闭时输出模拟 0 V 中点 (2048)，适配直流耦合后端
+    .HOLD_LAST(0),
+    .IDLE_DATA({1'b1, {(DAC_DW-1){1'b0}}})
 ) u_ad9762_driver (
     .clk_dac(clk_dac),
     .rst_n(rst_n_dac),
@@ -285,8 +320,21 @@ ad9215_capture #(
 
 assign cap_valid_gated = cap_valid & rx_en;
 
-// RX: online QPSK demod branch. It observes the capture stream without adding
-// backpressure; the existing async FIFO/DMA path remains independent.
+// RX: online QPSK demod branch. Register the negedge-captured ADC sample onto
+// posedge clk_adc first so rx_adc_frontend gets a full 10 ns cycle instead of
+// a 5 ns half-cycle path; the existing async FIFO/DMA path remains independent.
+reg [ADC_DW-1:0] demod_adc_d1;
+reg              demod_adc_v1;
+always @(posedge clk_adc or negedge rst_n_adc) begin
+    if (!rst_n_adc) begin
+        demod_adc_d1 <= {ADC_DW{1'b0}};
+        demod_adc_v1 <= 1'b0;
+    end else begin
+        demod_adc_d1 <= cap_data[ADC_DW-1:0];
+        demod_adc_v1 <= cap_valid;
+    end
+end
+
 qpsk_rx_demod #(
     .ADC_DW(ADC_DW),
     .PHASE_W(32)
@@ -294,8 +342,8 @@ qpsk_rx_demod #(
     .clk(clk_adc),
     .rst_n(rst_n_adc),
     .en(rx_en),
-    .s_adc(cap_data[ADC_DW-1:0]),
-    .s_valid(cap_valid),
+    .s_adc(demod_adc_d1),
+    .s_valid(demod_adc_v1),
     .cfg_phase_inc(QPSK_RX_PHASE_INC_DEFAULT),
     .m_sym(rx_sym),
     .m_valid(rx_valid),
@@ -320,63 +368,66 @@ generate
         wire       ber_sym_valid;
         wire       ber_frame_start;
         wire       frame_dropped;
+        wire       ber_spi_data;
+        wire       ber_spi_sck;
+        wire       ber_spi_nss;
 
-        if (BER_SELFTEST != 0) begin : gen_ber_selftest
-            // 2 Msym/s ideal reference frame generator (32-sym sync + 256-sym PRBS7)
-            // directly feeding rx_ber_spi without ADC/demod involvement.
-            localparam [63:0] BER_SYNC_WORD  = 64'h3897_DDCA_927A_314C;
-            localparam [6:0]  BER_PRBS7_SEED = 7'h5D;
+        // 2 Msym/s ideal reference frame generator (32-sym sync + 256-sym PRBS7)
+        // dynamically selectable via cfg_ber_selftest.
+        localparam [63:0] BER_SYNC_WORD  = 64'h3897_DDCA_927A_314C;
+        localparam [6:0]  BER_PRBS7_SEED = 7'h5D;
 
-            reg [5:0] st_clk_cnt;
-            reg [8:0] st_sym_pos;
-            reg [6:0] st_lfsr;
-            reg [1:0] st_sym;
-            reg       st_valid;
-            reg       st_frame_start;
+        reg [5:0] st_clk_cnt;
+        reg [8:0] st_sym_pos;
+        reg [6:0] st_lfsr;
+        reg [1:0] st_sym;
+        reg       st_valid;
+        reg       st_frame_start;
 
-            always @(posedge clk_adc or negedge rst_n_adc) begin
-                if (!rst_n_adc) begin
+        always @(posedge clk_adc or negedge rst_n_adc) begin
+            if (!rst_n_adc) begin
+                st_clk_cnt     <= 6'd0;
+                st_sym_pos     <= 9'd0;
+                st_lfsr        <= BER_PRBS7_SEED;
+                st_sym         <= 2'b00;
+                st_valid       <= 1'b0;
+                st_frame_start <= 1'b0;
+            end else if (!(cfg_ber_en && cfg_ber_selftest)) begin
+                st_clk_cnt     <= 6'd0;
+                st_sym_pos     <= 9'd0;
+                st_lfsr        <= BER_PRBS7_SEED;
+                st_sym         <= 2'b00;
+                st_valid       <= 1'b0;
+                st_frame_start <= 1'b0;
+            end else begin
+                st_valid       <= 1'b0;
+                st_frame_start <= 1'b0;
+                if (st_clk_cnt == 6'd49) begin
                     st_clk_cnt     <= 6'd0;
-                    st_sym_pos     <= 9'd0;
-                    st_lfsr        <= BER_PRBS7_SEED;
-                    st_sym         <= 2'b00;
-                    st_valid       <= 1'b0;
-                    st_frame_start <= 1'b0;
-                end else begin
-                    st_valid       <= 1'b0;
-                    st_frame_start <= 1'b0;
-                    if (st_clk_cnt == 6'd49) begin
-                        st_clk_cnt     <= 6'd0;
-                        st_valid       <= 1'b1;
-                        st_frame_start <= (st_sym_pos == 9'd0);
-                        if (st_sym_pos < 9'd32) begin
-                            st_sym <= BER_SYNC_WORD[63 - (st_sym_pos << 1) -: 2];
-                            if (st_sym_pos == 9'd31)
-                                st_lfsr <= BER_PRBS7_SEED;
-                        end else begin
-                            st_sym  <= st_lfsr[1:0];
-                            st_lfsr <= {st_lfsr[5:0], st_lfsr[6] ^ st_lfsr[5]};
-                        end
-                        if (st_sym_pos == 9'd287)
-                            st_sym_pos <= 9'd0;
-                        else
-                            st_sym_pos <= st_sym_pos + 9'd1;
+                    st_valid       <= 1'b1;
+                    st_frame_start <= (st_sym_pos == 9'd0);
+                    if (st_sym_pos < 9'd32) begin
+                        st_sym <= BER_SYNC_WORD[63 - (st_sym_pos << 1) -: 2];
+                        if (st_sym_pos == 9'd31)
+                            st_lfsr <= BER_PRBS7_SEED;
                     end else begin
-                        st_clk_cnt <= st_clk_cnt + 6'd1;
+                        st_sym  <= st_lfsr[1:0];
+                        st_lfsr <= {st_lfsr[5:0], st_lfsr[6] ^ st_lfsr[5]};
                     end
+                    if (st_sym_pos == 9'd287)
+                        st_sym_pos <= 9'd0;
+                    else
+                        st_sym_pos <= st_sym_pos + 9'd1;
+                end else begin
+                    st_clk_cnt <= st_clk_cnt + 6'd1;
                 end
             end
-
-            assign ber_locked      = 1'b1;
-            assign ber_sym         = st_sym;
-            assign ber_sym_valid   = st_valid;
-            assign ber_frame_start = st_frame_start;
-        end else begin : gen_ber_live
-            assign ber_locked      = rx_lock;
-            assign ber_sym         = frame_sym;
-            assign ber_sym_valid   = frame_valid;
-            assign ber_frame_start = frame_start;
         end
+
+        assign ber_locked      = cfg_ber_en ? (cfg_ber_selftest ? 1'b1          : rx_lock)     : 1'b0;
+        assign ber_sym         = cfg_ber_selftest ? st_sym         : frame_sym;
+        assign ber_sym_valid   = cfg_ber_en ? (cfg_ber_selftest ? st_valid       : frame_valid) : 1'b0;
+        assign ber_frame_start = cfg_ber_en ? (cfg_ber_selftest ? st_frame_start : frame_start) : 1'b0;
 
         rx_ber_spi u_rx_ber_spi (
             .clk(clk_adc),
@@ -385,11 +436,14 @@ generate
             .symbol(ber_sym),
             .symbol_valid(ber_sym_valid),
             .frame_start(ber_frame_start),
-            .ber_data(ber_data),
-            .ber_sck(ber_sck),
-            .ber_nss(ber_nss),
+            .ber_data(ber_spi_data),
+            .ber_sck(ber_spi_sck),
+            .ber_nss(ber_spi_nss),
             .frame_dropped(frame_dropped)
         );
+        assign ber_data    = cfg_ber_en ? ber_spi_data : 1'b0;
+        assign ber_sck     = cfg_ber_en ? ber_spi_sck  : 1'b0;
+        assign ber_nss     = cfg_ber_en ? ber_spi_nss  : 1'b1;
         assign observe_ber = {frame_dropped, ber_frame_start, ber_nss, ber_sck, ber_data};
     end else begin : gen_no_ber
         assign ber_data = 1'b0;

@@ -156,6 +156,8 @@ proc qpsk_add_rx_chain_sources {repo_root} {
         [file join $repo_root "RTL" "modem" "rx_ber_spi.v"] \
         [file join $repo_root "RTL" "modem" "rx_acquisition_manager.v"] \
         [file join $repo_root "RTL" "modem" "qpsk_rx_demod.v"] \
+        [file join $repo_root "RTL" "source" "tx_sine_dds.v"] \
+        [file join $repo_root "RTL" "top" "pl_ctrl_axi_lite.v"] \
     ]
 
     set ip_files [list \
