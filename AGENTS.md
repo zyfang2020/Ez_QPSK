@@ -4,11 +4,12 @@
 
 ## 工作边界
 
-- 当前工程：Ez_QPSK on AX7020 / Zynq-7020。
+- 当前工程：Ez_QPSK on AX7020 / Zynq-7020。2026-12-02 起实验仅按板 A 的引脚和接口构建 TX、RX 镜像。新 HS 接口板 B 已停用，相关 profile 和记录作为历史保留。
 - 当前分支：`master`。除非用户明确要求，不要切换、合并、rebase、reset 或修改 `main`。
 - 默认不重画 BD；当前阶段优先保持 PS/BD/DMA 主结构稳定。
 - 当前阶段不把重点放在 PS 侧软件或 DMA 改造上；PL 侧 RX online demod 是并联 debug/验证支路。
 - 生成物默认不入库，除非用户明确要求发布产物。源码、约束、脚本和文档优先。
+- `缓冲区/` 目录用于存放临时绘图、一次性调试输出、临时中间数据等可随时清理的垃圾文件，已加入 `.gitignore`，默认不入库；后续生成临时查看用的图或中间结果统一放进 `缓冲区/`，不要散落在工程根目录或源码目录。
 - 提交前必须重新确认：
   - `git status --short --branch`
   - 分支仍为 `master`
@@ -21,7 +22,7 @@
 - RX demod path：`ad9215_capture -> qpsk_rx_demod -> rx_sym/valid/lock/sync`。
 - AX7020 scope path：TX/RX QPSK 符号分别串行输出到 J11 PIN3/F17 与 PIN4/F16；位序为 `sym[1] -> sym[0]`，固定工作点为 25 clocks/bit、4 Mbit/s NRZ。
 - sample clock：PS `FCLK_CLK0` 同时驱动 `clk_axi` 和 `clk_io`；`pl_comm_top` 把 `clk_io` 转发到 `clk_adc` / `clk_dac`。
-- 当前 stage-2 状态：本地 online QPSK 调制解调、PRBS 本地模拟回环、随机外部输入仿真、顶层 external-RX 仿真和两板外部输入 bring-up 均已打通。
+- 当前 stage-2 状态：本地 online QPSK 调制解调、PRBS 本地模拟回环、随机外部输入和顶层 external-RX 仿真已打通。两板外部输入 bring-up 是历史验证。
 - 当前 demod RTL 已包含：ADC 前端/DC removal、DDS DDC、抽取/RRC、AGC、Farrow + Gardner 定时恢复、载波恢复、固定 sync 消歧和 256-symbol PRBS7 payload gating。
 
 ## 关键设计约束
@@ -35,12 +36,10 @@
 
 ## 板卡与角色
 
-- 板 A：原 AX7020 风格接口板，作为两板链路 TX。Vivado 观测 FPGA DNA：`3A1691221322147B`。
-- 板 B：新 HS 接口板，作为两板链路 RX。Vivado 观测 FPGA DNA：`3A16927471382023`。
-- Digilent cable serial `210512180081` 是下载器/线缆身份，可能随线移动，不能单独区分板卡。
-- 两板模式角色固定为：板 A `original_tx_prbs` / `original_tx_gray` 发射，板 B `new_interface_rx` 接收。
-- `scripts/run_second_board_tx_bitstream.tcl` 已故意弃用并报错，避免把新 HS 接口误当 TX。
-- 两块板同时接 JTAG 时必须显式选择 target/device，不要依赖默认第一个 target。
+- 板 A：当前使用的原 AX7020 风格接口板，FPGA DNA 为 `3A1691221322147B`。独立发射用 `original_tx_prbs -observe`，独立接收和误码用 `external_rx_ber`，同板模拟回环用 `loopback_prbs_ber`。目标启动方式为 QSPI。
+- 板 A 的 BER SPI 使用 J11 PIN5/F20 `ber_data`、PIN7/G20 `ber_sck`、PIN9/H18 `ber_nss`，共地可用 PIN1。Bank 35 的手册默认电平为 3.3 V。
+- 板 B：停用的新 HS 接口板，历史 FPGA DNA 为 `3A16927471382023`，原 `new_interface_rx` 是两板链路的接收镜像。
+- Digilent cable serial `210512180081` 标识下载器。烧录前使用 FPGA DNA 核对板 A。
 
 ## 常用入口
 
@@ -55,9 +54,9 @@
 bitstream：
 
 ```powershell
-& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs loopback_prbs
-& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_original_interface_tx_bitstream.tcl -tclargs prbs
-& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_new_interface_rx_bitstream.tcl
+& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs original_tx_prbs -observe
+& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs external_rx_ber
+& "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs loopback_prbs_ber
 ```
 
 JTAG/PS/FCLK：
@@ -71,8 +70,8 @@ JTAG/PS/FCLK：
 RX board check：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode new_interface_rx -Target <rx_target> -SignalOnly
-powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode new_interface_rx -Target <rx_target> -NoProgram
+powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode external_rx_ber -Target <target> -SignalOnly
+powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode external_rx_ber -Target <target> -NoProgram
 ```
 
 详细脚本清单和参数说明放在 `scripts/README.md`。

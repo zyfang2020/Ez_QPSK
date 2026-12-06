@@ -14,7 +14,10 @@ module pl_comm_top_fixed_cfg #(
     parameter integer PKT_LEN = 100000,
     parameter integer FIXED_TX_EN = 1,
     parameter integer FIXED_RX_EN = 1,
-    parameter integer FIXED_QPSK_MODE_SEL = 2
+    parameter integer FIXED_QPSK_MODE_SEL = 2,
+    parameter integer ENABLE_BER = 0,
+    parameter integer BER_SELFTEST = 0,
+    parameter integer FIXED_TX_GAIN_Q8 = 1536
 ) (
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk_io" *)
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk_io CLK" *)
@@ -44,7 +47,19 @@ module pl_comm_top_fixed_cfg #(
     output wire                      rx_lock,
     output wire                      rx_sync,
     output wire                      scope_tx_bit,
-    output wire                      scope_rx_bit
+    output wire                      scope_rx_bit,
+    output wire                      ber_data,
+    output wire                      ber_sck,
+    output wire                      ber_nss,
+    output wire [4:0]                observe_ber,
+    output wire [52:0]               observe_tx,
+    output wire [36:0]               observe_ddc,
+    output wire [40:0]               observe_rrc,
+    output wire [36:0]               observe_agc,
+    output wire [36:0]               observe_timing,
+    output wire [36:0]               observe_carrier,
+    output wire [31:0]               observe_frequency_word,
+    output wire [7:0]                observe_rx_status
 );
 
     localparam [1:0] TX_MODE_SEL_FIXED   = 2'd0;
@@ -56,7 +71,10 @@ module pl_comm_top_fixed_cfg #(
         .DAC_DW(DAC_DW),
         .RX_DW(RX_DW),
         .FIFO_DEPTH(FIFO_DEPTH),
-        .PKT_LEN(PKT_LEN)
+        .PKT_LEN(PKT_LEN),
+        .ENABLE_BER(ENABLE_BER),
+        .BER_SELFTEST(BER_SELFTEST),
+        .TX_GAIN_Q8(FIXED_TX_GAIN_Q8)
     ) u_pl_comm_top (
         .clk_io(clk_io),
         .clk_adc(clk_adc),
@@ -83,6 +101,18 @@ module pl_comm_top_fixed_cfg #(
         .rx_sync(rx_sync),
         .scope_tx_bit(scope_tx_bit),
         .scope_rx_bit(scope_rx_bit),
+        .ber_data(ber_data),
+        .ber_sck(ber_sck),
+        .ber_nss(ber_nss),
+        .observe_ber(observe_ber),
+        .observe_tx(observe_tx),
+        .observe_ddc(observe_ddc),
+        .observe_rrc(observe_rrc),
+        .observe_agc(observe_agc),
+        .observe_timing(observe_timing),
+        .observe_carrier(observe_carrier),
+        .observe_frequency_word(observe_frequency_word),
+        .observe_rx_status(observe_rx_status),
         .m_axis_rx_tdata(m_axis_rx_tdata),
         .m_axis_rx_tkeep(m_axis_rx_tkeep),
         .m_axis_rx_tvalid(m_axis_rx_tvalid),

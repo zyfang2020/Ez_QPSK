@@ -10,8 +10,21 @@
 - `tb_rx_adc_frontend.v` 至 `tb_qpsk_rx_demod_end2end.v`：当前 RX 链九个自检查 TB，覆盖前端、DDC、滤波、AGC、Farrow/Gardner、载波恢复、同步消歧和固定帧端到端恢复。
 - `tb_qpsk_rx_demod_loopback.v`、`tb_qpsk_rx_demod_impairments.v`、`tb_qpsk_rx_demod_external_drift.v`、`tb_qpsk_rx_demod_random_external.v`、`tb_pl_comm_top_external_rx.v`：旧 `qpsk_rx_fixed_demod` 历史 TB，不进入当前工程仿真集；同名 Tcl 入口已转接到新端到端回归。
 - `tb_pl_comm_top_fixed_cfg_loopback.v`：顶层无板数字回环验证，检查 RX AXIS 数据、`tkeep`、`tlast` 和回压保持行为。
+- `tb_rx_ber_spi.v`：验证同步判决和 SPI 串行化，覆盖 90° 相位消歧、符号间隔波动、判错的同步段与 payload、失锁丢弃未完整帧及重捕获。
 
 ## 运行方式
+
+整帧 SPI 回归可在独立仿真目录用 Vivado 2020.2 的命令行工具运行。以下示例在仓库根目录启动。
+
+```powershell
+$vivadoBin = 'D:\Program_Files\Xilinx\Vivado\2020.2\bin'
+New-Item -ItemType Directory -Force artifacts/ber_spi_sim | Out-Null
+Push-Location artifacts/ber_spi_sim
+& "$vivadoBin\xvlog.bat" --sv ../../RTL/modem/rx_sync_resolver.v ../../RTL/modem/rx_ber_spi.v ../../Sim/tb_rx_ber_spi.v
+& "$vivadoBin\xelab.bat" tb_rx_ber_spi -s rx_ber_spi_sim --timescale 1ns/1ps --mt off
+& "$vivadoBin\xsim.bat" rx_ber_spi_sim -runall
+Pop-Location
+```
 
 新 RX 链路的 AGC/Gardner 定向回归（区别于下方旧 demod 仿真）：
 

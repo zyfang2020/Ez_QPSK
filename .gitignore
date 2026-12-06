@@ -18,6 +18,7 @@ IP/generated/
 # ---- Tools temp data ----
 Tool/data
 Tool/python/__pycache__/
+缓冲区/
 
 # ---- Vitis generated project artifacts ----
 Vitis_WS/

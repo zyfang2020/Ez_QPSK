@@ -8,7 +8,10 @@ module rx_sync_resolver (
     output wire [1:0]              m_sym,
     output wire                    m_valid,
     output wire                    m_sync,
-    output wire                    sync_lock
+    output wire                    sync_lock,
+    output wire [1:0]              frame_sym,
+    output wire                    frame_valid,
+    output wire                    frame_start
 );
 
     localparam [63:0] SYNC_WORD       = 64'h3897_DDCA_927A_314C;
@@ -117,6 +120,11 @@ module rx_sync_resolver (
     assign m_valid   = m_valid_r;
     assign m_sync    = m_sync_r;
     assign sync_lock = sync_lock_r;
+    // After acquisition, use the predicted frame boundary and pass the actual
+    // decisions, including sync symbols that fail the correlation threshold.
+    assign frame_sym   = corrected_symbol;
+    assign frame_valid = s_valid && sync_lock_r && en && !clear;
+    assign frame_start = frame_valid && state == ST_EXPECT_SYNC && expected_index == 0;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

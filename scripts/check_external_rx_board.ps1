@@ -14,7 +14,7 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet("external_rx", "new_interface_rx", "loopback", "loopback_prbs")]
+    [ValidateSet("external_rx", "external_rx_ber", "new_interface_rx", "loopback", "loopback_prbs", "loopback_prbs_ber")]
     [string]$Mode = "external_rx",
 
     [string]$VivadoBat = "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat",

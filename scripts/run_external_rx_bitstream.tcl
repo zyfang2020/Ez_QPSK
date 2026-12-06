@@ -13,12 +13,15 @@
 #   vivado -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs loopback
 #   vivado -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs new_interface_rx
 #   vivado -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs original_tx_prbs
+#   Add -observe after the mode to enable TX/RX waveform probes.
 #
 # Modes:
 #   external_rx      : AX7020 IO, TX disabled, RX enabled. Single-board/current-board RX.
+#   external_rx_ber  : AX7020 RX-only with waveforms and J11 BER SPI.
 #   loopback         : AX7020 IO, TX sync+PRBS blocks enabled, RX enabled.
 #   loopback_prbs    : compatibility alias for loopback.
-#   new_interface_rx : new HS IO, TX disabled, RX enabled. Preferred two-board RX.
+#   loopback_prbs_ber: AX7020 PRBS TX/RX with waveforms and J11 BER SPI.
+#   new_interface_rx : historical new HS IO, TX disabled, RX enabled.
 #   original_tx_prbs : original AX7020 IO, TX sync+PRBS blocks enabled, RX disabled.
 #   original_tx_gray : original AX7020 IO, TX Gray-cycle enabled, RX disabled.
 
@@ -36,26 +39,72 @@ if {[llength $argv] > 0} {
     set mode [lindex $argv 0]
 }
 
+set observe 0
+set ber_io 0
+set ber_selftest 0
+set fixed_tx_gain_q8 1536
+set custom_artifact_name ""
+for {set arg_idx 1} {$arg_idx < [llength $argv]} {incr arg_idx} {
+    switch -- [lindex $argv $arg_idx] {
+        -observe {set observe 1}
+        -tx_gain_q8 {
+            incr arg_idx
+            if {$arg_idx >= [llength $argv]} {
+                error "missing value after -tx_gain_q8"
+            }
+            set fixed_tx_gain_q8 [lindex $argv $arg_idx]
+            if {![string is integer -strict $fixed_tx_gain_q8] || $fixed_tx_gain_q8 <= 0} {
+                error "invalid -tx_gain_q8 value: $fixed_tx_gain_q8"
+            }
+        }
+        -artifact_name {
+            incr arg_idx
+            if {$arg_idx >= [llength $argv]} {
+                error "missing value after -artifact_name"
+            }
+            set custom_artifact_name [lindex $argv $arg_idx]
+            if {$custom_artifact_name eq ""} {
+                error "invalid empty -artifact_name"
+            }
+        }
+        default {error "unknown build option: [lindex $argv $arg_idx]"}
+    }
+}
+
 set board_profile "ax7020"
 set artifact_mode $mode
 switch -- $mode {
-    external_rx {
+    external_rx -
+    external_rx_ber {
         set fixed_tx_en 0
         set fixed_rx_en 1
         set fixed_qpsk_mode_sel 0
         set board_profile "ax7020"
+        if {$mode eq "external_rx_ber"} {
+            set observe 1
+            set ber_io 1
+        }
     }
-    loopback {
+    loopback -
+    loopback_prbs -
+    loopback_prbs_ber {
         set fixed_tx_en 1
         set fixed_rx_en 1
         set fixed_qpsk_mode_sel 2
         set board_profile "ax7020"
+        if {$mode eq "loopback_prbs_ber"} {
+            set observe 1
+            set ber_io 1
+        }
     }
-    loopback_prbs {
+    loopback_cw_7m {
         set fixed_tx_en 1
         set fixed_rx_en 1
-        set fixed_qpsk_mode_sel 2
+        set fixed_qpsk_mode_sel 3
         set board_profile "ax7020"
+        set observe 1
+        set ber_io 0
+        set artifact_mode "loopback_cw_7m"
     }
     new_interface_rx {
         set fixed_tx_en 0
@@ -78,12 +127,24 @@ switch -- $mode {
         set board_profile "ax7020"
         set artifact_mode "original_tx_gray"
     }
+    ber_spi_selftest {
+        set fixed_tx_en 0
+        set fixed_rx_en 0
+        set fixed_qpsk_mode_sel 2
+        set board_profile "ax7020"
+        set observe 1
+        set ber_io 1
+        set ber_selftest 1
+        set artifact_mode "ber_spi_selftest"
+    }
     default {
-        puts "ERROR: unknown mode '$mode'. Expected external_rx, loopback, loopback_prbs, new_interface_rx, original_tx_prbs, or original_tx_gray."
+        puts "ERROR: unknown mode '$mode'. Expected external_rx, external_rx_ber, loopback, loopback_prbs, loopback_prbs_ber, new_interface_rx, original_tx_prbs, original_tx_gray, or ber_spi_selftest."
         exit 1
     }
 }
 
+if {$observe && !$ber_io} {append artifact_mode "_waveforms"}
+if {$custom_artifact_name ne ""} {set artifact_mode $custom_artifact_name}
 set out_dir [file join $repo_root "artifacts" $artifact_mode]
 
 proc require_file {file_path label} {
@@ -214,21 +275,42 @@ proc refresh_module_reference_if_possible {cell_name} {
     }
 }
 
-proc ensure_rx_ila_probes {cell_name ila_name} {
+proc ensure_rx_ila_probes {cell_name ila_name observe tx_en rx_en ber_io} {
     set ila_obj [get_bd_cells -quiet $ila_name]
     if {[llength $ila_obj] == 0} {
         error "BD ILA cell not found: $ila_name"
     }
 
-    set_property -dict [list \
-        CONFIG.C_NUM_OF_PROBES {6} \
+    set waveform_probes {}
+    foreach signal_name {observe_tx observe_ddc observe_rrc observe_agc observe_timing
+                         observe_carrier observe_frequency_word observe_rx_status observe_ber} {
+        set old_net [get_bd_nets -quiet ${cell_name}_${signal_name}]
+        if {[llength $old_net]} {delete_bd_objs $old_net}
+    }
+    if {$observe && $tx_en} {lappend waveform_probes observe_tx 53}
+    if {$observe && $rx_en} {
+        lappend waveform_probes observe_ddc 37 observe_rrc 41 observe_agc 37 \
+            observe_timing 37 observe_carrier 37 observe_frequency_word 32 \
+            observe_rx_status 8
+    }
+    if {$ber_io} {lappend waveform_probes observe_ber 5}
+    set ila_properties [list \
+        CONFIG.C_NUM_OF_PROBES [expr {6 + [llength $waveform_probes] / 2}] \
+        CONFIG.C_DATA_DEPTH [expr {$observe ? 4096 : 1024}] \
+        CONFIG.C_INPUT_PIPE_STAGES [expr {$observe ? 1 : 0}] \
         CONFIG.C_PROBE0_WIDTH {10} \
         CONFIG.C_PROBE1_WIDTH {12} \
         CONFIG.C_PROBE2_WIDTH {2} \
         CONFIG.C_PROBE3_WIDTH {1} \
         CONFIG.C_PROBE4_WIDTH {1} \
         CONFIG.C_PROBE5_WIDTH {1} \
-    ] $ila_obj
+    ]
+    set probe_idx 6
+    foreach {signal_name width} $waveform_probes {
+        lappend ila_properties CONFIG.C_PROBE${probe_idx}_WIDTH $width
+        incr probe_idx
+    }
+    set_property -dict $ila_properties $ila_obj
 
     foreach {signal_name probe_name} {
         rx_sym   probe2
@@ -245,6 +327,12 @@ proc ensure_rx_ila_probes {cell_name ila_name} {
         connect_pin_pair_to_net "${cell_name}/${signal_name}" \
                                 "${ila_name}/${probe_name}" \
                                 "${cell_name}_${signal_name}"
+    }
+    set probe_idx 6
+    foreach {signal_name width} $waveform_probes {
+        connect_pin_pair_to_net "${cell_name}/${signal_name}" "${ila_name}/probe${probe_idx}" \
+                                "${cell_name}_${signal_name}"
+        incr probe_idx
     }
     connect_pin_to_net "${ila_name}/clk" "processing_system7_0_FCLK_CLK0"
 }
@@ -272,6 +360,25 @@ proc configure_scope_outputs {cell_name board_profile} {
                 delete_bd_objs $old_net
             }
         }
+    }
+}
+
+proc configure_ber_outputs {cell_name enabled xdc_path} {
+    qpsk_remove_project_file_by_tail constrs_1 [file tail $xdc_path]
+    foreach signal_name {ber_data ber_sck ber_nss} {
+        set port_obj [get_bd_ports -quiet $signal_name]
+        set net_obj [get_bd_nets -quiet ${cell_name}_${signal_name}]
+        if {$enabled} {
+            if {![llength $port_obj]} {create_bd_port -dir O $signal_name}
+            connect_pin_to_port "${cell_name}/${signal_name}" $signal_name "${cell_name}_${signal_name}"
+        } else {
+            if {[llength $port_obj]} {delete_bd_objs $port_obj}
+            if {[llength $net_obj]} {delete_bd_objs $net_obj}
+        }
+    }
+    if {$enabled} {
+        require_file $xdc_path "AX7020 BER constraint"
+        qpsk_add_file_if_missing constrs_1 $xdc_path
     }
 }
 
@@ -321,7 +428,7 @@ if {[llength $cell_obj] == 0} {
 }
 
 set cell_props [list_property $cell_obj]
-foreach prop {CONFIG.FIXED_TX_EN CONFIG.FIXED_RX_EN CONFIG.FIXED_QPSK_MODE_SEL} {
+foreach prop {CONFIG.FIXED_TX_EN CONFIG.FIXED_RX_EN CONFIG.FIXED_QPSK_MODE_SEL CONFIG.ENABLE_BER CONFIG.BER_SELFTEST CONFIG.FIXED_TX_GAIN_Q8} {
     if {[lsearch -exact $cell_props $prop] < 0} {
         puts "ERROR: $cell_name does not expose $prop. Refresh the module reference first."
         close_project
@@ -333,9 +440,13 @@ set_property -dict [list \
     CONFIG.FIXED_TX_EN $fixed_tx_en \
     CONFIG.FIXED_RX_EN $fixed_rx_en \
     CONFIG.FIXED_QPSK_MODE_SEL $fixed_qpsk_mode_sel \
+    CONFIG.ENABLE_BER $ber_io \
+    CONFIG.BER_SELFTEST $ber_selftest \
+    CONFIG.FIXED_TX_GAIN_Q8 $fixed_tx_gain_q8 \
 ] $cell_obj
+puts "INFO: configured $cell_name (TX=$fixed_tx_en RX=$fixed_rx_en MODE=$fixed_qpsk_mode_sel BER=$ber_io BER_SELFTEST=$ber_selftest TX_GAIN_Q8=$fixed_tx_gain_q8)"
 
-if {[catch {ensure_rx_ila_probes $cell_name $ila_name} ila_msg]} {
+if {[catch {ensure_rx_ila_probes $cell_name $ila_name $observe $fixed_tx_en $fixed_rx_en $ber_io} ila_msg]} {
     puts "ERROR: RX result/status ILA setup failed: $ila_msg"
     close_project
     exit 1
@@ -346,6 +457,9 @@ if {[catch {configure_scope_outputs $cell_name $board_profile} scope_msg]} {
     close_project
     exit 1
 }
+
+configure_ber_outputs $cell_name $ber_io \
+    [file join $repo_root "Constraints" "pl_comm_top_io_ax7020_j11_ber.xdc"]
 
 validate_bd_design
 save_bd_design
@@ -382,6 +496,16 @@ set timing_rpt [file join $repo_root "Ez_QPSK.runs" "impl_1" "timing_${artifact_
 set io_rpt [file join $repo_root "Ez_QPSK.runs" "impl_1" "io_${artifact_mode}_bitstream.rpt"]
 report_timing_summary -file $timing_rpt
 report_io -file $io_rpt
+
+if {$ber_io} {
+    foreach {signal_name expected_pin} {ber_data F20 ber_sck G20 ber_nss H18} {
+        set port [get_ports $signal_name]
+        if {[get_property PACKAGE_PIN $port] ne $expected_pin ||
+            [get_property IOSTANDARD $port] ne "LVCMOS33"} {
+            error "routed BER IO differs from requested constraint: $signal_name"
+        }
+    }
+}
 
 if {$board_profile eq "ax7020"} {
     foreach {port_name expected_pin} {
@@ -458,6 +582,9 @@ if {[llength $ltx_candidates] > 0} {
 } else {
     puts "WARNING: no .ltx probe file found in $run_dir"
 }
+
+file copy -force $timing_rpt [file join $out_dir [file tail $timing_rpt]]
+file copy -force $io_rpt [file join $out_dir [file tail $io_rpt]]
 
 close_project
 puts "INFO: $artifact_mode bitstream build completed."

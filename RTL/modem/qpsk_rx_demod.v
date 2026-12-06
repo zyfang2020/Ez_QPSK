@@ -14,7 +14,17 @@ module qpsk_rx_demod #(
     output wire [1:0]              m_sym,
     output wire                    m_valid,
     output wire                    m_lock,
-    output wire                    m_sync
+    output wire                    m_sync,
+    output wire [1:0]              frame_sym,
+    output wire                    frame_valid,
+    output wire                    frame_start,
+    output wire [36:0]             observe_ddc,
+    output wire [40:0]             observe_rrc,
+    output wire [36:0]             observe_agc,
+    output wire [36:0]             observe_timing,
+    output wire [36:0]             observe_carrier,
+    output wire signed [31:0]      observe_frequency_word,
+    output wire [7:0]              observe_rx_status
 );
 
     wire signed [11:0] adc_sample;
@@ -51,6 +61,8 @@ module qpsk_rx_demod #(
     wire               carrier_track_mode;
     wire               sync_clear;
     wire               manager_rx_lock;
+    wire               resolved_frame_valid;
+    wire               resolved_frame_start;
 
     rx_adc_frontend u_rx_adc_frontend (
         .clk      (clk),
@@ -141,7 +153,8 @@ module qpsk_rx_demod #(
         .m_i         (carrier_i),
         .m_q         (carrier_q),
         .m_valid     (carrier_valid),
-        .carrier_lock(carrier_lock)
+        .carrier_lock(carrier_lock),
+        .observe_frequency_word(observe_frequency_word)
     );
 
     rx_qpsk_slicer u_rx_qpsk_slicer (
@@ -165,7 +178,10 @@ module qpsk_rx_demod #(
         .m_sym     (resolved_sym),
         .m_valid   (resolved_valid),
         .m_sync    (m_sync),
-        .sync_lock (sync_lock)
+        .sync_lock (sync_lock),
+        .frame_sym (frame_sym),
+        .frame_valid(resolved_frame_valid),
+        .frame_start(resolved_frame_start)
     );
 
     rx_acquisition_manager u_rx_acquisition_manager (
@@ -190,5 +206,16 @@ module qpsk_rx_demod #(
     // cannot precede the first payload-valid window by one control cycle.
     assign m_lock  = manager_rx_lock && signal_present && timing_lock
                    && carrier_lock && sync_lock;
+
+    assign frame_valid = resolved_frame_valid && m_lock;
+    assign frame_start = resolved_frame_start && m_lock;
+
+    assign observe_ddc     = {ddc_valid, ddc_i, ddc_q};
+    assign observe_rrc     = {rrc_valid, rrc_i, rrc_q};
+    assign observe_agc     = {agc_valid, agc_i, agc_q};
+    assign observe_timing  = {timing_valid, timing_i, timing_q};
+    assign observe_carrier = {carrier_valid, carrier_i, carrier_q};
+    assign observe_rx_status = {timing_lock, carrier_lock, timing_track_mode,
+                                carrier_track_mode, signal_present, sliced_valid, sliced_sym};
 
 endmodule

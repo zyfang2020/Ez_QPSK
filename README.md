@@ -21,7 +21,7 @@
 ### 1.3 当前状态
 
 - 阶段 2 在线调制解调已打通：本地 TX loopback、随机外部输入、正/负残余频偏、宽频偏、锁后载波漂移，以及顶层 `external_rx` 模式仿真均已通过。
-- 上板路径已验证：本地模拟回环 `loopback_prbs` 通过；两板外部输入模式也已通过，板 A 原 AX7020 风格接口发射 `original_tx_prbs`，板 B 新 HS 接口接收 `new_interface_rx`，在 PS/FCLK 初始化后 ILA 抓取可稳定看到 RX demod lock。
+- 当前实验仅使用原 AX7020 板 A，本地模拟回环 `loopback_prbs` 已通过。新 HS 接口板 B 于 2026-12-02 停用，之前的两板外部输入结果保留在调试记录中。
 - 后续重点是长时间稳定性、误码/帧级统计、不同衰减/增益/频偏条件下的回归，以及协议化上位机数据输入。
 
 ### 1.4 阶段 1 验收口径
@@ -71,11 +71,12 @@ AX7020 的示波器输出：
 常用 profile：
 
 - `loopback` / `loopback_prbs`：本地固定帧 TX/RX 回环；帧格式为 32-symbol sync + 256-symbol PRBS7 payload。
+- `loopback_prbs_ber`：板 A 本地 PRBS TX/RX，增加整帧 SPI 和调制解调 ILA 探针，接线与导出见 `scripts/README.md`。
 - `external_rx`：关闭本地 TX，只保留外部 ADC 输入和 RX demod。
+- `external_rx_ber`：按板 A 引脚构建的独立接收镜像，包含 RX ILA 和整帧 SPI。
 - `original_tx_prbs` / `original_tx_gray`：板 A 原 AX7020 风格接口 TX-only 镜像。
-- `new_interface_rx`：板 B 新 HS 接口 RX 镜像。
-
-两板模式角色固定为：板 A 原 AX7020 风格接口做 TX，板 B 新 HS 接口做 RX。不要把新 HS 接口当 TX 使用。
+- `original_tx_prbs -observe`：独立 PRBS 发射镜像，包含 TX ILA，输出到 `artifacts/original_tx_prbs_waveforms`。
+- `new_interface_rx`：已停用板 B 的历史 RX 镜像。
 
 ### 2.4 目录与文件作用
 

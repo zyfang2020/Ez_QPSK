@@ -15,7 +15,8 @@ module qpsk_tx_single_dac #(
     parameter integer PHASE_W = 24,
     parameter integer SHAPER_SPS = 50,
     parameter integer SHAPER_BETA_SEL = 2, // 0:0.20, 1:0.35, 2:0.50
-    parameter integer TX_GAIN_NUM = 6
+    parameter integer TX_GAIN_NUM = 6,
+    parameter integer TX_GAIN_Q8 = TX_GAIN_NUM * 256
 ) (
     input  wire                      clk,
     input  wire                      rst_n,
@@ -26,7 +27,8 @@ module qpsk_tx_single_dac #(
     input  wire [PHASE_W-1:0]        cfg_phase_inc,
     output wire [DAC_DW-1:0]         m_data,
     output wire                      m_valid,
-    input  wire                      m_ready
+    input  wire                      m_ready,
+    output wire [4*SYM_W+4:0]        observe_tx
 );
 
 wire signed [SYM_W-1:0] map_i;
@@ -39,7 +41,13 @@ wire signed [SYM_W-1:0] shp_q;
 wire                    shp_valid;
 wire                    shp_ready;
 
+localparam integer GAIN_FRAC_BITS = 8;
+localparam signed [15:0] TX_GAIN_Q8_S = TX_GAIN_Q8;
+localparam signed [MIX_W+15:0] GAIN_ROUND = {{(MIX_W+16-GAIN_FRAC_BITS){1'b0}}, 1'b1, {(GAIN_FRAC_BITS-1){1'b0}}};
+
 wire signed [MIX_W-1:0] mix_data;
+wire signed [MIX_W+15:0] mix_data_prod;
+wire signed [MIX_W+15:0] mix_data_round;
 wire signed [GAIN_W-1:0] mix_data_gain;
 wire                    mix_valid;
 wire                    mix_ready;
@@ -95,7 +103,12 @@ iq_nco_upconverter #(
     .m_ready(mix_ready)
 );
 
-assign mix_data_gain = $signed(mix_data) * $signed(TX_GAIN_NUM);
+assign mix_data_prod  = mix_data * TX_GAIN_Q8_S;
+assign mix_data_round = (mix_data_prod + GAIN_ROUND) >>> GAIN_FRAC_BITS;
+assign mix_data_gain  = mix_data_round[GAIN_W-1:0];
+assign observe_tx = {s_valid && s_ready, s_sym,
+                     map_valid && map_ready, map_i, map_q,
+                     shp_valid && shp_ready, shp_i, shp_q};
 
 signed_to_offset_dac #(
     .IN_W(GAIN_W),

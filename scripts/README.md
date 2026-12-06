@@ -2,6 +2,8 @@
 
 本目录放 Vivado/Vitis/板级 bring-up 自动化脚本。除非只做离线分析，建议在工程根目录运行这些命令。
 
+当前实验仅使用 AX7020 板 A 的接口。独立发射用 `original_tx_prbs -observe`，独立接收用 `external_rx_ber`。同板回环用 `loopback_prbs_ber`。板 B 和旧两板脚本留作历史复现。
+
 默认工具路径：
 
 - Vivado：`D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat`
@@ -44,7 +46,7 @@ python Tool/python/check_rx_chain.py --tests end2end --fast-fir
 & "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs loopback_prbs
 & "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs external_rx
 
-# 两板链路：板 A/原 AX7020 风格接口做 TX，板 B/新 HS 接口做 RX
+# 历史两板链路复现
 & "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_original_interface_tx_bitstream.tcl -tclargs prbs
 & "D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat" -mode batch -source scripts/run_new_interface_rx_bitstream.tcl
 ```
@@ -71,9 +73,48 @@ AX7020 profile 的 bitstream 会同时外引两路便于示波器比较的串行
 
 当前板卡指纹：
 
-- 板 A：原 AX7020 风格引脚/接口板，TX，FPGA DNA `3A1691221322147B`。
-- 板 B：新 HS 引脚/接口板，RX，FPGA DNA `3A16927471382023`。
+- 板 A：当前使用的 AX7020 风格接口板，FPGA DNA `3A1691221322147B`。
+- 板 B：已停用的新 HS 接口板，历史 FPGA DNA `3A16927471382023`。
 - Digilent cable serial `210512180081` 是下载器/线的身份，不能单独区分板卡。
+
+#### 论文波形与整帧误码测试
+
+```powershell
+$vivado = 'D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat'
+& $vivado -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs original_tx_prbs -observe
+& $vivado -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs external_rx_ber
+& $vivado -mode batch -source scripts/run_external_rx_bitstream.tcl -tclargs loopback_prbs_ber
+```
+
+| 用途 | 产物目录 | 功能 |
+| --- | --- | --- |
+| 独立发射 | `artifacts/original_tx_prbs_waveforms/` | DAC 发射固定 PRBS 帧，ILA 记录发送符号、映射与 TX RRC 成型 I/Q。 |
+| 独立接收 | `artifacts/external_rx_ber/` | 从外部 ADC 接收，ILA 记录 RX 与 SPI，J11 输出整帧 SPI。 |
+| 单板回环 | `artifacts/loopback_prbs_ber/` | DAC 和 ADC 同时工作，模拟链路由板外接线连接。 |
+
+每个目录分别存放对应的 `.bit` 和 `.ltx`。原 ILA 的六路探针保持原顺序，ADC/DAC 并口码值沿用原探针。RX 版记录 DDC、RRC、AGC、Gardner、载波恢复前后的 I/Q、载波环频率字、锁定状态和 SPI。ILA 每次记录 4096 个 100 MHz 采样点，即 40.96 µs。
+
+板卡运行后，为对应板选择 JTAG target/device 与配套 `.ltx`。可在 Hardware Manager 用 `rx_lock` 上升沿及预触发位置查看进入锁定的局部过程，或用现有批处理抓取稳态 CSV。
+
+```powershell
+& $vivado -mode batch -source scripts/capture_external_rx_ila.tcl -tclargs -target $jtagTarget -device $jtagDevice -ltx $ltx -out $rawCsv
+python Tool/python/decode_qpsk_waveforms.py $rawCsv --out $decodedCsv
+```
+
+画星座图时按各级的 `*_valid` 筛选。`timing_i/q` 是载波恢复输入，`carrier_i/q` 是输出，两者的 valid 时刻有流水线延迟。`frequency_est_hz` 按标称 2 Msym/s 由环路频率字换算。记录实验条件、板卡和镜像版本时保留原始 CSV 与解包 CSV。
+
+板 A 的 J11 接 STM32 SPI 从机，按 AX7020 手册的默认 3.3 V Bank 35 接线。
+
+| J11 | FPGA | STM32 |
+| --- | --- | --- |
+| PIN1 | GND | GND |
+| PIN5 | F20 `ber_data` | MOSI |
+| PIN7 | G20 `ber_sck` | SCK |
+| PIN9 | H18 `ber_nss` | NSS |
+
+SPI Mode 0、5 MHz，每次 NSS 低电平传输 72 字节，MSB first。内容依次为实际判决的 64 bit 同步字与 512 bit payload。初次捕获从下一完整帧开始导出，失锁时丢弃未收齐帧。
+
+QSPI `BOOT.BIN` 与 `boot.bif` 放在各自的产物目录。TX 版封装现有 `FSBL.elf` 和 TX bitstream，FSBL 配置 PL 后 CPU 进入等待。RX 版及回环版还封装 `dma_transfer.elf`，用于原始 ADC 搬运。应按所需角色选择该目录下的 `BOOT.BIN`。上电运行后加载同目录的 `.ltx` 即可采集 ILA。
 
 ### 4. 初始化 PS/FCLK
 
@@ -95,25 +136,19 @@ AX7020 profile 的 bitstream 会同时外引两路便于示波器比较的串行
 
 默认 ELF 是最新 external-RX smoke build 的 `baremetal_dma_rx_smoke.elf`；可用 `-elf <path>` 覆盖。若 `download_ps_app.tcl -list` 没有列出 APU/Cortex-A9 target，则还不能下载运行 PS 程序，需要先解决 PS JTAG target 可见性。
 
-板 A 上更接近 Vitis GUI Debug 的 batch 入口是 Vitis 生成的脚本：
-
-```powershell
-& "D:\Program_Files\Xilinx\Vitis\2020.2\bin\xsct.bat" -eval "source D:/Project/ProjectVivado/Ez_QPSK/Vitis_WS/Data_Transfer/_ide/scripts/debugger_dma_transfer-default.tcl"
-```
-
-这个脚本会执行 system reset、烧 `artifacts/original_tx_prbs/Ez_QPSK_original_tx_prbs.bit`、`loadhw`、`ps7_init/ps7_post_config`、下载 `Vitis_WS/dma_transfer/Debug/dma_transfer.elf`，并在 `main` 处设断点。若只用 Vivado 烧 PL 而不跑这一步，PS `FCLK_CLK0` 可能不会启动，ILA/debug_hub 也可能检测不到。
+若用 Vitis GUI Debug 临时下载板 A 的实验镜像，在下载配置中选对应角色的 `.bit` 并使用现有 PS 平台。历史生成的 Vitis 下载脚本曾指向 `new_interface_rx`，切换到板 A 时应核对实际下载的文件。只用 Vivado 加载 PL 时，可用上面的 XSCT 脚本初始化 PS/FCLK。
 
 ### 5. RX 输入预检与完整检查
 
 ```powershell
-# 只看 ADC 是否有足够输入活动，不要求解调锁定
-powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode new_interface_rx -Target <rx_target> -SignalOnly
+# 只看 ADC 输入活动
+powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode external_rx_ber -Target <target> -SignalOnly
 
 # 输入存在后，做完整 lock/valid 检查
-powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode new_interface_rx -Target <rx_target>
+powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode external_rx_ber -Target <target>
 
-# 如果已在 Vitis 中烧入接收端 bit 并初始化 PS/FCLK，保留该状态直接抓 ILA
-powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode new_interface_rx -Target <rx_target> -NoProgram
+# 如果板 A 已通过 QSPI 启动或已由 Vitis 配置，直接抓 ILA
+powershell -ExecutionPolicy Bypass -File scripts/check_external_rx_board.ps1 -Mode external_rx_ber -Target <target> -NoProgram
 ```
 
 如果物理链路不确定，先用 `-SignalOnly -MinAdcAcRms 20 -MinAdcBandPowerRatio 0.5`。若 ADC span/RMS 仍只有个位数，优先查外部输入、RX 模拟链路、ADC 供电/偏置/连接。若已由 Vitis 烧入接收端 bit 并初始化 PS/FCLK，后续抓取建议加 `-NoProgram`，避免重烧 PL 后丢失当前 PS/FCLK 状态。

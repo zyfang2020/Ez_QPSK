@@ -14,7 +14,8 @@ module rx_carrier_recovery (
     output wire signed [17:0]      m_i,
     output wire signed [17:0]      m_q,
     output wire                    m_valid,
-    output wire                    carrier_lock
+    output wire                    carrier_lock,
+    output wire signed [31:0]      observe_frequency_word
 );
 
 localparam integer DDS_IP_LATENCY = 6;
@@ -574,5 +575,6 @@ assign m_i = m_i_reg;
 assign m_q = m_q_reg;
 assign m_valid = m_valid_reg;
 assign carrier_lock = carrier_lock_reg;
+assign observe_frequency_word = frequency_word;
 
 endmodule

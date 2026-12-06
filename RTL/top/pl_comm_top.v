@@ -12,7 +12,10 @@ module pl_comm_top #(
     parameter integer DAC_DW = 12,
     parameter integer RX_DW = 16,
     parameter integer FIFO_DEPTH = 2048,
-    parameter integer PKT_LEN = 100000
+    parameter integer PKT_LEN = 100000,
+    parameter integer ENABLE_BER = 0,
+    parameter integer BER_SELFTEST = 0,
+    parameter integer TX_GAIN_Q8 = 1536
 ) (
     // 时钟与全局复位
     // 当前约定：
@@ -54,6 +57,18 @@ module pl_comm_top #(
     // emitted MSB-first at 25 clocks/bit (4 Mbit/s at the fixed 100 MHz point).
     output wire                      scope_tx_bit,
     output wire                      scope_rx_bit,
+    output wire                      ber_data,
+    output wire                      ber_sck,
+    output wire                      ber_nss,
+    output wire [4:0]                observe_ber,
+    output wire [52:0]               observe_tx,
+    output wire [36:0]               observe_ddc,
+    output wire [40:0]               observe_rrc,
+    output wire [36:0]               observe_agc,
+    output wire [36:0]               observe_timing,
+    output wire [36:0]               observe_carrier,
+    output wire [31:0]               observe_frequency_word,
+    output wire [7:0]                observe_rx_status,
     // 输出到 AXI DMA S2MM 的 AXIS 口
     output wire [RX_DW-1:0]          m_axis_rx_tdata,
     output wire [((RX_DW+7)/8)-1:0]  m_axis_rx_tkeep,
@@ -101,6 +116,9 @@ wire [RX_DW-1:0] cap_data;
 wire cap_valid;
 wire cap_ready;
 wire cap_valid_gated;
+wire [1:0] frame_sym;
+wire frame_valid;
+wire frame_start;
 
 wire [RX_DW-1:0] fifo_data;
 wire fifo_valid;
@@ -208,7 +226,8 @@ qpsk_tx_single_dac #(
     .PHASE_W(24),
     .SHAPER_SPS(50),
     .SHAPER_BETA_SEL(2),
-    .TX_GAIN_NUM(6)
+    .TX_GAIN_NUM(6),
+    .TX_GAIN_Q8(TX_GAIN_Q8)
 ) u_qpsk_tx_single_dac (
     .clk(clk_dac),
     .rst_n(rst_n_dac),
@@ -219,7 +238,8 @@ qpsk_tx_single_dac #(
     .cfg_phase_inc(QPSK_TX_PHASE_INC_DEFAULT),
     .m_data(tx_qpsk_data),
     .m_valid(tx_qpsk_valid),
-    .m_ready(tx_qpsk_ready)
+    .m_ready(tx_qpsk_ready),
+    .observe_tx(observe_tx)
 );
 
 assign tx_test_path_en = tx_en && (!tx_src_sel);
@@ -280,8 +300,104 @@ qpsk_rx_demod #(
     .m_sym(rx_sym),
     .m_valid(rx_valid),
     .m_lock(rx_lock),
-    .m_sync(rx_sync)
+    .m_sync(rx_sync),
+    .frame_sym(frame_sym),
+    .frame_valid(frame_valid),
+    .frame_start(frame_start),
+    .observe_ddc(observe_ddc),
+    .observe_rrc(observe_rrc),
+    .observe_agc(observe_agc),
+    .observe_timing(observe_timing),
+    .observe_carrier(observe_carrier),
+    .observe_frequency_word(observe_frequency_word),
+    .observe_rx_status(observe_rx_status)
 );
+
+generate
+    if (ENABLE_BER != 0) begin : gen_ber
+        wire       ber_locked;
+        wire [1:0] ber_sym;
+        wire       ber_sym_valid;
+        wire       ber_frame_start;
+        wire       frame_dropped;
+
+        if (BER_SELFTEST != 0) begin : gen_ber_selftest
+            // 2 Msym/s ideal reference frame generator (32-sym sync + 256-sym PRBS7)
+            // directly feeding rx_ber_spi without ADC/demod involvement.
+            localparam [63:0] BER_SYNC_WORD  = 64'h3897_DDCA_927A_314C;
+            localparam [6:0]  BER_PRBS7_SEED = 7'h5D;
+
+            reg [5:0] st_clk_cnt;
+            reg [8:0] st_sym_pos;
+            reg [6:0] st_lfsr;
+            reg [1:0] st_sym;
+            reg       st_valid;
+            reg       st_frame_start;
+
+            always @(posedge clk_adc or negedge rst_n_adc) begin
+                if (!rst_n_adc) begin
+                    st_clk_cnt     <= 6'd0;
+                    st_sym_pos     <= 9'd0;
+                    st_lfsr        <= BER_PRBS7_SEED;
+                    st_sym         <= 2'b00;
+                    st_valid       <= 1'b0;
+                    st_frame_start <= 1'b0;
+                end else begin
+                    st_valid       <= 1'b0;
+                    st_frame_start <= 1'b0;
+                    if (st_clk_cnt == 6'd49) begin
+                        st_clk_cnt     <= 6'd0;
+                        st_valid       <= 1'b1;
+                        st_frame_start <= (st_sym_pos == 9'd0);
+                        if (st_sym_pos < 9'd32) begin
+                            st_sym <= BER_SYNC_WORD[63 - (st_sym_pos << 1) -: 2];
+                            if (st_sym_pos == 9'd31)
+                                st_lfsr <= BER_PRBS7_SEED;
+                        end else begin
+                            st_sym  <= st_lfsr[1:0];
+                            st_lfsr <= {st_lfsr[5:0], st_lfsr[6] ^ st_lfsr[5]};
+                        end
+                        if (st_sym_pos == 9'd287)
+                            st_sym_pos <= 9'd0;
+                        else
+                            st_sym_pos <= st_sym_pos + 9'd1;
+                    end else begin
+                        st_clk_cnt <= st_clk_cnt + 6'd1;
+                    end
+                end
+            end
+
+            assign ber_locked      = 1'b1;
+            assign ber_sym         = st_sym;
+            assign ber_sym_valid   = st_valid;
+            assign ber_frame_start = st_frame_start;
+        end else begin : gen_ber_live
+            assign ber_locked      = rx_lock;
+            assign ber_sym         = frame_sym;
+            assign ber_sym_valid   = frame_valid;
+            assign ber_frame_start = frame_start;
+        end
+
+        rx_ber_spi u_rx_ber_spi (
+            .clk(clk_adc),
+            .rst_n(rst_n_adc),
+            .locked(ber_locked),
+            .symbol(ber_sym),
+            .symbol_valid(ber_sym_valid),
+            .frame_start(ber_frame_start),
+            .ber_data(ber_data),
+            .ber_sck(ber_sck),
+            .ber_nss(ber_nss),
+            .frame_dropped(frame_dropped)
+        );
+        assign observe_ber = {frame_dropped, ber_frame_start, ber_nss, ber_sck, ber_data};
+    end else begin : gen_no_ber
+        assign ber_data = 1'b0;
+        assign ber_sck = 1'b0;
+        assign ber_nss = 1'b1;
+        assign observe_ber = 5'b00100;
+    end
+endgenerate
 
 // Serialize each recovered payload symbol with the same MSB-first, 25-clock bit
 // convention as TX. Gaps without rx_valid hold the last emitted payload bit.
