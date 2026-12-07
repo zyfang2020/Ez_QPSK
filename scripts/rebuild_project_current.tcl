@@ -55,12 +55,7 @@
 #    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_dac.xdc"
 #    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/sys_clk_ax7020.xdc"
 #    "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_fixed_cfg_loopback.v"
-#    "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_external_rx.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_tx_single_dac_min.v"
-#    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_loopback.v"
-#    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_impairments.v"
-#    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_external_drift.v"
-#    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_random_external.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_tx_chain_min.v"
 #    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_rx_chain_min.v"
 #
@@ -106,12 +101,7 @@ proc checkRequiredFiles { origin_dir} {
    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/pl_comm_top_io_ax7020_dac.xdc" \
    "D:/Project/ProjectVivado/Ez_QPSK/Constraints/sys_clk_ax7020.xdc" \
    "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_fixed_cfg_loopback.v" \
-   "D:/Project/ProjectVivado/Ez_QPSK/Sim/tb_pl_comm_top_external_rx.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_tx_single_dac_min.v" \
-   "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_loopback.v" \
-   "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_impairments.v" \
-   "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_external_drift.v" \
-   "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_qpsk_rx_demod_random_external.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_tx_chain_min.v" \
    "D:/Project/ProjectVivado/Ez_QPSK/sim/tb_rx_chain_min.v" \
   ]
@@ -611,12 +601,7 @@ set obj [get_filesets sim_1]
 # Import local files from the original project
 set files [list \
  [file normalize "${origin_dir}/../Sim/tb_pl_comm_top_fixed_cfg_loopback.v" ]\
- [file normalize "${origin_dir}/../Sim/tb_pl_comm_top_external_rx.v" ]\
  [file normalize "${origin_dir}/../Sim/tb_qpsk_tx_single_dac_min.v" ]\
- [file normalize "${origin_dir}/../Sim/tb_qpsk_rx_demod_loopback.v" ]\
- [file normalize "${origin_dir}/../Sim/tb_qpsk_rx_demod_impairments.v" ]\
- [file normalize "${origin_dir}/../Sim/tb_qpsk_rx_demod_external_drift.v" ]\
- [file normalize "${origin_dir}/../Sim/tb_qpsk_rx_demod_random_external.v" ]\
  [file normalize "${origin_dir}/../Sim/tb_tx_chain_min.v" ]\
  [file normalize "${origin_dir}/../Sim/tb_rx_chain_min.v" ]\
 ]
@@ -638,67 +623,7 @@ set_property -name "used_in_implementation" -value "1" -objects $file_obj
 set_property -name "used_in_simulation" -value "1" -objects $file_obj
 set_property -name "used_in_synthesis" -value "1" -objects $file_obj
 
-set file "Sim/tb_pl_comm_top_external_rx.v"
-set file_obj [get_files -of_objects [get_filesets sim_1] [list "*$file"]]
-set_property -name "file_type" -value "Verilog" -objects $file_obj
-set_property -name "is_enabled" -value "1" -objects $file_obj
-set_property -name "is_global_include" -value "0" -objects $file_obj
-set_property -name "library" -value "xil_defaultlib" -objects $file_obj
-set_property -name "path_mode" -value "RelativeFirst" -objects $file_obj
-set_property -name "used_in" -value "synthesis implementation simulation" -objects $file_obj
-set_property -name "used_in_implementation" -value "1" -objects $file_obj
-set_property -name "used_in_simulation" -value "1" -objects $file_obj
-set_property -name "used_in_synthesis" -value "1" -objects $file_obj
-
 set file "Sim/tb_qpsk_tx_single_dac_min.v"
-set file_obj [get_files -of_objects [get_filesets sim_1] [list "*$file"]]
-set_property -name "file_type" -value "Verilog" -objects $file_obj
-set_property -name "is_enabled" -value "1" -objects $file_obj
-set_property -name "is_global_include" -value "0" -objects $file_obj
-set_property -name "library" -value "xil_defaultlib" -objects $file_obj
-set_property -name "path_mode" -value "RelativeFirst" -objects $file_obj
-set_property -name "used_in" -value "synthesis implementation simulation" -objects $file_obj
-set_property -name "used_in_implementation" -value "1" -objects $file_obj
-set_property -name "used_in_simulation" -value "1" -objects $file_obj
-set_property -name "used_in_synthesis" -value "1" -objects $file_obj
-
-set file "Sim/tb_qpsk_rx_demod_loopback.v"
-set file_obj [get_files -of_objects [get_filesets sim_1] [list "*$file"]]
-set_property -name "file_type" -value "Verilog" -objects $file_obj
-set_property -name "is_enabled" -value "1" -objects $file_obj
-set_property -name "is_global_include" -value "0" -objects $file_obj
-set_property -name "library" -value "xil_defaultlib" -objects $file_obj
-set_property -name "path_mode" -value "RelativeFirst" -objects $file_obj
-set_property -name "used_in" -value "synthesis implementation simulation" -objects $file_obj
-set_property -name "used_in_implementation" -value "1" -objects $file_obj
-set_property -name "used_in_simulation" -value "1" -objects $file_obj
-set_property -name "used_in_synthesis" -value "1" -objects $file_obj
-
-set file "Sim/tb_qpsk_rx_demod_impairments.v"
-set file_obj [get_files -of_objects [get_filesets sim_1] [list "*$file"]]
-set_property -name "file_type" -value "Verilog" -objects $file_obj
-set_property -name "is_enabled" -value "1" -objects $file_obj
-set_property -name "is_global_include" -value "0" -objects $file_obj
-set_property -name "library" -value "xil_defaultlib" -objects $file_obj
-set_property -name "path_mode" -value "RelativeFirst" -objects $file_obj
-set_property -name "used_in" -value "synthesis implementation simulation" -objects $file_obj
-set_property -name "used_in_implementation" -value "1" -objects $file_obj
-set_property -name "used_in_simulation" -value "1" -objects $file_obj
-set_property -name "used_in_synthesis" -value "1" -objects $file_obj
-
-set file "Sim/tb_qpsk_rx_demod_external_drift.v"
-set file_obj [get_files -of_objects [get_filesets sim_1] [list "*$file"]]
-set_property -name "file_type" -value "Verilog" -objects $file_obj
-set_property -name "is_enabled" -value "1" -objects $file_obj
-set_property -name "is_global_include" -value "0" -objects $file_obj
-set_property -name "library" -value "xil_defaultlib" -objects $file_obj
-set_property -name "path_mode" -value "RelativeFirst" -objects $file_obj
-set_property -name "used_in" -value "synthesis implementation simulation" -objects $file_obj
-set_property -name "used_in_implementation" -value "1" -objects $file_obj
-set_property -name "used_in_simulation" -value "1" -objects $file_obj
-set_property -name "used_in_synthesis" -value "1" -objects $file_obj
-
-set file "Sim/tb_qpsk_rx_demod_random_external.v"
 set file_obj [get_files -of_objects [get_filesets sim_1] [list "*$file"]]
 set_property -name "file_type" -value "Verilog" -objects $file_obj
 set_property -name "is_enabled" -value "1" -objects $file_obj
@@ -735,20 +660,7 @@ set_property -name "used_in_simulation" -value "1" -objects $file_obj
 set_property -name "used_in_synthesis" -value "1" -objects $file_obj
 
 
-# Keep the historical fixed-demod testbenches out of the active simulation
-# fileset and add the RX_CHAIN_TASKS unit/end-to-end benches instead.
-foreach legacy_tb {
-  tb_pl_comm_top_external_rx.v
-  tb_qpsk_rx_demod_loopback.v
-  tb_qpsk_rx_demod_impairments.v
-  tb_qpsk_rx_demod_external_drift.v
-  tb_qpsk_rx_demod_random_external.v
-} {
-  set legacy_obj [get_files -quiet -of_objects [get_filesets sim_1] [list "*$legacy_tb"]]
-  if {[llength $legacy_obj] > 0} {
-    set_property IS_ENABLED 0 $legacy_obj
-  }
-}
+# RX chain regression benches.
 set rx_tb_files [list \
   [file normalize "${origin_dir}/../Sim/tb_rx_adc_frontend.v"] \
   [file normalize "${origin_dir}/../Sim/tb_rx_ddc.v"] \

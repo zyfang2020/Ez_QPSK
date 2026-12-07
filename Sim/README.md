@@ -1,4 +1,4 @@
-# Sim
+# 仿真手册
 
 本目录存放 Ez_QPSK 的 Vivado/XSim testbench，用于验证 TX、RX 原始搬运、顶层数字回环和 stage-2 RX 在线解调。
 
@@ -8,25 +8,40 @@
 - `tb_rx_chain_min.v`：验证 `ad9215_capture -> stream_async_fifo -> stream_pkt_gen -> axis_to_dma_pkt` RX 搬运链路。
 - `tb_qpsk_tx_single_dac_min.v`：推荐单 DAC QPSK 发射链验证，可导出 `qpsk_single_dac_samples_gray.csv`。
 - `tb_rx_adc_frontend.v` 至 `tb_qpsk_rx_demod_end2end.v`：当前 RX 链九个自检查 TB，覆盖前端、DDC、滤波、AGC、Farrow/Gardner、载波恢复、同步消歧和固定帧端到端恢复。
-- `tb_qpsk_rx_demod_loopback.v`、`tb_qpsk_rx_demod_impairments.v`、`tb_qpsk_rx_demod_external_drift.v`、`tb_qpsk_rx_demod_random_external.v`、`tb_pl_comm_top_external_rx.v`：旧 `qpsk_rx_fixed_demod` 历史 TB，不进入当前工程仿真集；同名 Tcl 入口已转接到新端到端回归。
 - `tb_pl_comm_top_fixed_cfg_loopback.v`：顶层无板数字回环验证，检查 RX AXIS 数据、`tkeep`、`tlast` 和回压保持行为。
 - `tb_rx_ber_spi.v`：验证同步判决和 SPI 串行化，覆盖 90° 相位消歧、符号间隔波动、判错的同步段与 payload、失锁丢弃未完整帧及重捕获。
+- `tb_pl_ctrl_siggen.v`、`tb_rx_web_monitor.v`：分别检查 AXI4-Lite 信号源控制，及 Web 监测相关的硬件 BER、ADC 和星座捕获。
 
-## 运行方式
+## 整帧 SPI 和信号源监测
 
 整帧 SPI 回归可在独立仿真目录用 Vivado 2020.2 的命令行工具运行。以下示例在仓库根目录启动。
 
 ```powershell
 $vivadoBin = 'D:\Program_Files\Xilinx\Vivado\2020.2\bin'
-New-Item -ItemType Directory -Force artifacts/ber_spi_sim | Out-Null
-Push-Location artifacts/ber_spi_sim
+New-Item -ItemType Directory -Force 缓冲区/ber_spi_sim | Out-Null
+Push-Location 缓冲区/ber_spi_sim
 & "$vivadoBin\xvlog.bat" --sv ../../RTL/modem/rx_sync_resolver.v ../../RTL/modem/rx_ber_spi.v ../../Sim/tb_rx_ber_spi.v
 & "$vivadoBin\xelab.bat" tb_rx_ber_spi -s rx_ber_spi_sim --timescale 1ns/1ps --mt off
 & "$vivadoBin\xsim.bat" rx_ber_spi_sim -runall
 Pop-Location
 ```
 
-新 RX 链路的 AGC/Gardner 定向回归（区别于下方旧 demod 仿真）：
+Web 监测回归可独立编译 AXI-Lite、监测模块、PRBS 参考源和 testbench。
+
+```powershell
+New-Item -ItemType Directory -Force 缓冲区/web_monitor_sim | Out-Null
+Push-Location 缓冲区/web_monitor_sim
+& "$vivadoBin\xvlog.bat" --sv ../../RTL/top/pl_ctrl_axi_lite.v ../../RTL/modem/rx_web_monitor.v ../../RTL/source/qpsk_test_gen.v ../../Sim/tb_rx_web_monitor.v
+& "$vivadoBin\xelab.bat" tb_rx_web_monitor -s rx_web_monitor_sim --timescale 1ns/1ps --mt off
+& "$vivadoBin\xsim.bat" rx_web_monitor_sim -runall
+Pop-Location
+```
+
+SPI 用例的通过行以 `PASS: 576-bit SPI frames` 开头，Web 监测用例打印 `[TB_RX_WEB_MONITOR][PASS]`。
+
+## RX 定向回归
+
+AGC/Gardner 定向回归命令如下。
 
 ```powershell
 python Tool/python/check_rx_recovery.py
@@ -45,12 +60,14 @@ TB 读取 `timing_reference.txt`，自行检查固定参考偏移下的逐符号
 生成向量、日志和 XSim 快照保存在 `artifacts/rx_recovery_regression`。
 此入口不是完整 ADC 到 payload 的端到端验收。
 
-## RX_CHAIN_TASKS 完整 TB 入口
+## RX 主回归
 
-`Tool/python/check_rx_chain.py` 对应 `docs/RX_CHAIN_TASKS.md` 第 6 节。
-使用 100 MHz 单时钟、实际 RTL，默认使用生成的 DDS/FIR 仿真模型，不修改 XPR。
-依赖 Python、NumPy、SciPy、Vivado 2020.2。需要 IP 的用例运行前先执行
-`Tool/python/gen_rx_assets.py` 和 `scripts/create_rx_dsp_ips.tcl`。
+`Tool/python/check_rx_chain.py` 使用 100 MHz 单时钟、实际 RTL 和生成的 DDS/FIR 仿真模型，可独立于 XPR 运行。依赖 Python、NumPy、SciPy、Vivado 2020.2。缺少系数和 XCI，或需要更新 IP 配置时，先在仓库根目录运行以下命令生成。
+
+```powershell
+python Tool/python/gen_rx_assets.py
+& 'D:\Program_Files\Xilinx\Vivado\2020.2\bin\vivado.bat' -mode batch -source scripts/create_rx_dsp_ips.tcl
+```
 
 ```powershell
 # 首轮：全部九个 TB，Gardner/carrier/end2end 各取一个标称场景。
@@ -125,26 +142,9 @@ ppm 场景至少比对 20000 个 payload。断信号和恢复不复位 DUT。
 但仍要求 256-symbol 边界、同步间隔和 PRBS seed 重载；捕获期失锁后清除
 旧参考，严格计分期失锁立即失败。
 
-### 修复验证记录（2026-09-09）
+既有矩阵结果及证据见 [RX 回归归档](../docs/history/RX_CHAIN_TB_RESULTS.md)。
 
-抽取 valid/history guard 与 carrier lock/handoff 阻断项均已修复。carrier
-扩展矩阵 22/22、其余真实 IP/RTL 单元 11/11、快速 FIR 端到端矩阵 14/14
-通过；端到端每例严格计分窗口持续锁定且 payload 零错误。详细场景、证据
-目录、真实 IP/快速模型边界和未运行的长基准见
-[`docs/RX_CHAIN_TB_RESULTS.md`](../docs/RX_CHAIN_TB_RESULTS.md)。
-
-推荐通过 `scripts/` 下的批处理脚本运行仿真；脚本清单见 `scripts/README.md`。
-
-常用 smoke 入口：
-
-```powershell
-python Tool/python/check_rx_chain.py --quick
-python Tool/python/check_rx_chain.py --tests end2end --case end2end_ideal --fast-fir
-```
-
-该入口不依赖 XPR，每次创建独立的忽略目录并按 `[PASS]` / `[FAIL]` 返回退出码。旧 Tcl 文件名仍可调用，但只是对应端到端场景的兼容包装。
-
-## 通过判据
+## 生成 IP 接口回归
 
 真实 RX DDS/RRC 接口回归（先通过 `scripts/create_rx_dsp_ips.tcl` 生成 IP）：
 

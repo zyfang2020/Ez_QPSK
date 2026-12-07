@@ -18,6 +18,8 @@ IP/generated/
 # ---- Tools temp data ----
 Tool/data
 Tool/python/__pycache__/
+sw/linux_ctrl/__pycache__/
+sw/linux_ctrl/linux_build.local.json
 缓冲区/
 
 # ---- Vitis generated project artifacts ----

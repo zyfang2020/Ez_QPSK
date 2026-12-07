@@ -1,6 +1,6 @@
 # QPSK RX 完整链路实现规范
 
-状态：Draft-1（模块接口与算法边界已冻结；IP 实际延迟需在生成 IP 后回填）
+适用范围：已集成的 100 MHz / 2 Msym/s RX 解调链。IP 输出格式和实测延迟见第 12 节。
 
 目标工具：Vivado 2020.2
 
@@ -8,7 +8,7 @@
 
 系统时钟：100 MHz，所有 RX 模块共用同一时钟，不创建新的 10 MHz 或 2 MHz 时钟域。
 
-本文件是后续逐文件实现的唯一接口和行为依据。实现者不得自行修改模块端口、数据格式、符号方向、采样率或同步字。需要修改本规范时，应先修改本文件，再修改 RTL。
+本文件记录 RX 模块接口、定点格式、符号与同步约定及验收条件。修改这些约定时同步更新 RTL 和回归。初次实施的派发及集成步骤见 [实施归档](history/RX_CHAIN_TASKS.md)，运行方式见 [仿真手册](../Sim/README.md)。
 
 ## 1. 本阶段目标
 
@@ -48,11 +48,7 @@
 
 ## 2. 顶层替换原则
 
-新模块 qpsk_rx_demod 直接替换 qpsk_rx_fixed_demod。
-
-不保留运行时或参数化选择开关。旧文件在新链路完成集成后从工程 sources 中移除，历史版本由 Git 保存。
-
-旧 debug 端口和旧 96-bit debug bus 全部删除。新 RX 模块不为兼容旧 ILA 布局保留任何端口。
+`qpsk_rx_demod` 是现用解调器。早期 `qpsk_rx_fixed_demod` 和 96-bit debug bus 仅见历史版本。
 
 raw ADC DMA 路径不得因 RX demod 修改而改变：
 
@@ -63,7 +59,7 @@ raw ADC DMA 路径不得因 RX demod 修改而改变：
 
 ## 3. 顶层模块接口
 
-顶层模块名和端口固定如下：
+顶层的基础采样与 payload 接口如下。整帧和各级观测端口由本节后文说明。
 
     module qpsk_rx_demod #(
         parameter integer ADC_DW  = 10,
@@ -96,6 +92,8 @@ raw ADC DMA 路径不得因 RX demod 修改而改变：
 - m_valid：m_sym 有效脉冲，只在同步完成后的 PRBS payload 区间产生。
 - m_lock：信号、定时、载波和同步均锁定。
 - m_sync：检测并确认一个同步字时产生一个 clk 周期脉冲。
+
+当前 RTL 还导出 `frame_sym[1:0]`、`frame_valid`、`frame_start`，供整帧 SPI 和 BER 使用。帧接口包含同步段及 payload，valid 和 start 由 `m_lock` 限定。各级 `observe_ddc/rrc/agc/timing/carrier` 按 `{valid, I, Q}` 打包，RRC 为 41 bit，其余为 37 bit。`observe_frequency_word` 为有符号 32-bit 频率字，`observe_rx_status` 为 8-bit 状态。端口定义见 [qpsk_rx_demod.v](../RTL/modem/qpsk_rx_demod.v)。
 
 100 MHz、32-bit phase accumulator 下，7 MHz 默认频率字为：
 
@@ -410,7 +408,7 @@ DDS Compiler 6.0 的直接 phase-LUT 输入宽度上限为 16 bit。为保持 DD
 最大静态相位量化误差小于 1 LSB。不得改为 DDS 内部 phase generator，
 因为本链路需要每个 valid 事件直接输入外部 accumulator 的 phase。
 
-IP_LATENCY 必须在 DDS IP 生成后根据真实输出 latency 回填。本文件不得猜测 latency。
+当前 DDS 配置的实测 `IP_LATENCY` 为 6。更换 IP 配置时用真实模型复测。
 
 当前无 TREADY 的 DDS 在 phase TVALID 为 0 时停止内部推进。
 wrapper 必须将 IP 的 phase TVALID 固定为 1（无样本的时钟输入占位相位），
@@ -835,7 +833,10 @@ carrier_lock 至少检查：
         output wire [1:0]              m_sym,
         output wire                    m_valid,
         output wire                    m_sync,
-        output wire                    sync_lock
+        output wire                    sync_lock,
+        output wire [1:0]              frame_sym,
+        output wire                    frame_valid,
+        output wire                    frame_start
     );
 
 未 sync_lock 时：
@@ -849,7 +850,7 @@ carrier_lock 至少检查：
 - 同步字本身不作为 payload 输出；
 - 随后的 256 symbols 输出 m_valid；
 - 第 256 个 payload 后等待预计同步字；
-- 预计同步字期间 m_valid=0；
+- 预计同步字期间 `m_valid=0`，整帧端口仍输出实际判决的同步符号；
 - 确认通过时产生 m_sync；
 - 确认失败一次时保持 rotation，但记录 miss；
 - 连续失败两次时 sync_lock=0 并恢复全窗口搜索。
@@ -932,9 +933,8 @@ TRACK 中：
 - 实例化上述模块；
 - 串接 data/valid；
 - 连接 acquisition manager；
-- 输出 m_sym/m_valid/m_lock/m_sync；
-- 不在顶层堆放 DSP 算法；
-- 不暴露旧 debug。
+- 输出 payload、锁定与同步、整帧判决及各级观测信号；
+- DSP 算法在各级子模块实现。
 
 m_valid 必须同时满足：
 
@@ -964,38 +964,13 @@ frame mode 固定输出：
 - symbol 状态只在 en && m_ready 时推进；
 - TX 现有 mapper 和 RRC mapping 不改变。
 
-## 11. 小模型实现规则
+## 11. 接口变更检查
 
-每个小模型一次只负责一个指定文件。
-
-固定提示要求：
-
-1. 只能修改指定文件。
-2. 必须完整阅读本规范中对应模块章节。
-3. 不得修改 module 名、端口、位宽或参数语义。
-4. 目标为 Vivado 2020.2 可综合 Verilog。
-5. 不得使用 real、shortreal、动态数组或仿真数学函数实现 RTL。
-6. 不得添加新时钟域。
-7. 不得添加 ready 端口。
-8. 必须显式处理 signed、rounding 和 saturation。
-9. 不得逐元素 reset 大型数组。
-10. 不得添加 DONT_TOUCH。
-11. 不得把相邻模块职责复制进当前文件。
-12. 完成时必须报告固定 latency、主要 accumulator 位宽和溢出边界。
-
-单个文件完成后只做：
-
-- 语法检查；
-- elaboration；
-- 端口合同检查；
-- signed/width warning 检查；
-- 可综合性检查。
-
-完整算法评审和系统参数调优在全部文件完成后统一进行。
+模块变更时核对端口、位宽、流水延迟、有符号运算及溢出边界，并运行对应的单元和集成回归。可综合信号处理使用固定点运算。
 
 ## 12. IP 生成要求
 
-需要创建三个逻辑 IP 配置：
+当前使用以下三个逻辑 IP 配置。
 
 ### 12.1 qpsk_rx_dds
 
@@ -1010,7 +985,7 @@ frame mode 固定输出：
     throughput        = 1 sample / clk
     clock             = 100 MHz
 
-生成 IP 后必须把以下实际值回填本节：
+当前配置的核对结果如下。
 
     DDS_IP_LATENCY = 6
     # 来源：IP/generated/qpsk_rx_dds/qpsk_rx_dds.xci:94，MODELPARAM_VALUE.C_LATENCY=6；Sim/tb_rx_dsp_ips.v 使用真实 IP 验证六级时钟流水，前提为 IP phase TVALID 恒为 1。
@@ -1018,8 +993,6 @@ frame mode 固定输出：
     # 来源：IP/generated/qpsk_rx_dds/qpsk_rx_dds.xci:93，MODELPARAM_VALUE.C_HAS_TREADY=0；IP/generated/qpsk_rx_dds/qpsk_rx_dds.veo:58-62 无 s_axis_phase_tready。
     DDS_OUTPUT_TDATA_LAYOUT = m_axis_data_tdata[31:16]=signed sine, [15:0]=signed cosine (two's-complement Q1.15)
     # 来源：IP/generated/qpsk_rx_dds/qpsk_rx_dds.xci:99/110 为 32-bit 总线和 16-bit 输出；IP/generated/qpsk_rx_dds/demo_tb/tb_qpsk_rx_dds.vhd:221-222 给出分量切片。
-
-在这三个值回填前，不派发 rx_dds_wrapper 实现任务。
 
 ### 12.2 qpsk_rx_decim_fir
 
@@ -1031,7 +1004,7 @@ frame mode 固定输出：
     throughput        = 1 input sample / clk
     output            = full precision
 
-生成后回填：
+当前配置的核对结果如下。
 
     DECIM_IP_LATENCY = 14
     # 来源：Sim/tb_rx_filters.v 的真实生成 IP 仿真，AXIS 输出在对应输入接受后 13 个完整时钟出现，按包含接受周期的流水约定为 14 级；XCI:118 的 C_LATENCY=12 仅为内核值。
@@ -1050,7 +1023,7 @@ frame mode 固定输出：
     taps              = 41
     output            = full precision
 
-生成后回填：
+当前配置的核对结果如下。
 
     RRC_IP_LATENCY = 19
     # 来源：Sim/tb_rx_dsp_ips.v 的真实生成 IP 仿真，AXIS 外部 valid 为 19 级时钟流水；IP/generated/qpsk_rx_rrc_fir/qpsk_rx_rrc_fir.xci:118 的 C_LATENCY=17 为内核值，不含此处实测的额外 2 级接口延迟。
@@ -1166,32 +1139,3 @@ IP 必须通过 scripts/create_rx_dsp_ips.tcl 从干净工程重建。不得依�
 - 不依赖生成目录中的历史文件；
 - source、XCI/COE 或可重建 Tcl 均纳入源码基线；
 - 不提交 bitstream、runs、sim cache 或其他生成物。
-
-## 16. 推荐实现顺序
-
-实现任务按以下顺序派发：
-
-1. Tool/python/gen_rx_assets.py
-2. scripts/create_rx_dsp_ips.tcl
-3. 回填本规范第 12 节 IP 参数
-4. RTL/modem/rx_adc_frontend.v
-5. RTL/modem/rx_dds_wrapper.v
-6. RTL/modem/rx_ddc.v
-7. RTL/modem/rx_decim_fir.v
-8. RTL/modem/rx_rrc_filter.v
-9. RTL/modem/rx_agc.v
-10. RTL/modem/rx_farrow_interp.v
-11. RTL/modem/rx_timing_gardner.v
-12. RTL/modem/rx_carrier_recovery.v
-13. RTL/modem/rx_qpsk_slicer.v
-14. RTL/modem/rx_sync_resolver.v
-15. RTL/modem/rx_acquisition_manager.v
-16. RTL/modem/qpsk_rx_demod.v
-17. 修改 RTL/source/qpsk_test_gen.v
-18. 编写单元 testbench
-19. 编写端到端 testbench
-20. 修改 RTL/top/pl_comm_top.v
-21. 修改 RTL/top/pl_comm_top_fixed_cfg.v
-22. 更新 rebuild、simulation 和 bitstream Tcl
-23. 移除 qpsk_rx_fixed_demod 和旧 debug source/constraints
-24. 完整审查、回归、综合和实现

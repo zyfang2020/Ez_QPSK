@@ -154,6 +154,7 @@ proc qpsk_add_rx_chain_sources {repo_root} {
         [file join $repo_root "RTL" "modem" "rx_qpsk_slicer.v"] \
         [file join $repo_root "RTL" "modem" "rx_sync_resolver.v"] \
         [file join $repo_root "RTL" "modem" "rx_ber_spi.v"] \
+        [file join $repo_root "RTL" "modem" "rx_web_monitor.v"] \
         [file join $repo_root "RTL" "modem" "rx_acquisition_manager.v"] \
         [file join $repo_root "RTL" "modem" "qpsk_rx_demod.v"] \
         [file join $repo_root "RTL" "source" "tx_sine_dds.v"] \

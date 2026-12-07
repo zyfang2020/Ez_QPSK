@@ -1,28 +1,39 @@
 // -----------------------------------------------------------------------------
 // Module: pl_ctrl_axi_lite
-// Function: Lightweight AXI4-Lite PS->PL control register bank for Ez_QPSK.
-//           No DMA and no PL->PS data path required; provides readback of
-//           written control words plus a constant ID field in REG_DC[31:16].
+// Function: AXI4-Lite PS<->PL control & telemetry register bank for Ez_QPSK.
+//           100% backward-compatible with v1 registers 0x00..0x0C, extended
+//           with v2.1 telemetry, 1e-9+ PRBS7 BER engine, rolling ADC stats,
+//           and 8192x32-bit BRAM snapshot readout.
 //
-// Register map (byte offset, 32-bit words):
-//   0x00 REG_CTRL0:
-//     [0]   tx_en          (1 = TX enabled, 0 = DAC idle at midscale 2048 / 0 V)
-//     [1]   rx_en          (1 = RX demod & capture enabled)
-//     [3:2] tx_mode        (0 = QPSK business, 1 = Pure Sine DDS, 2 = DC, 3 = Idle)
-//     [4]   ber_en         (1 = J11 BER SPI output enabled)
-//     [5]   ber_selftest   (1 = ideal PRBS7 frame generator -> BER SPI)
-//     [7:6] qpsk_mode_sel  (0 = Gray, 1 = PRBS, 2 = 32-sync+256-PRBS7 frame, 3 = Const)
-//   0x04 REG_AMP:
-//     [15:0]  tx_gain_q8   (Q8 unsigned gain for QPSK business mode, default 1536)
-//     [27:16] sine_amp     (12-bit unsigned peak amplitude 0..2047 for Sine DDS)
-//   0x08 REG_FREQ:
-//     [23:0]  sine_phase_inc (24-bit DDS frequency word, f = word * 100MHz / 2^24)
-//   0x0C REG_DC:
-//     [11:0]  dc_code      (12-bit unsigned DAC code 0..4095 for DC mode, 2048 = 0 V)
-//     [31:16] MAGIC_ID     (read-only 16'h5150 = "QP")
+// Register map (byte offset, 32-bit words, C_S_AXI_ADDR_WIDTH = 7):
+//   0x00 REG_CTRL0      (R/W): [0]tx_en [1]rx_en [3:2]tx_mode [4]ber_en
+//                              [5]ber_selftest [7:6]qpsk_mode_sel
+//   0x04 REG_AMP        (R/W): [15:0]tx_gain_q8, [27:16]sine_amp
+//   0x08 REG_FREQ       (R/W): [23:0]sine_phase_inc
+//   0x0C REG_DC         (R/W): [11:0]dc_code, [31:16]MAGIC_ID (RO 0x5150)
+//   0x10 REG_VERSION    (R)  : 32'h0002_0001 (v2.1: BER 1e-9 + 16K snap)
+//   0x14 REG_RX_STAT    (R)  : [7:0]observe_rx_status [8]rx_lock [9]rx_sync
+//                              [10]ber_running [11]ber_done [12]cap_busy [13]cap_done
+//   0x18 REG_FREQ_WORD  (R)  : observe_frequency_word[31:0]
+//   0x1C REG_ADC_STAT   (R)  : [9:0]adc_min [19:10]adc_max [31:20]adc_clip_sat
+//   0x20 REG_BER_CTRL   (R/W): W:[0]start [1]stop [2]use_selftest
+//                              R:[0]running [1]done [2]use_selftest
+//   0x24 REG_BER_TGT_LO (R/W): Target total bits [31:0] (default 1,000,000,000)
+//   0x28 REG_BER_TGT_HI (R/W): Target total bits [47:32] (0 = continuous)
+//   0x2C REG_BER_BITS_LO(R)  : Measured bits [31:0] (latches [47:32] atomically)
+//   0x30 REG_BER_BITS_HI(R)  : Measured bits [47:32] (atomic latch)
+//   0x34 REG_BER_ERRS   (R)  : Bit errors [31:0] (saturating)
+//   0x38 REG_BER_FRAMES (R)  : Completed frames [31:0]
+//   0x3C REG_BER_LOSS   (R)  : [15:0]lock_loss_cnt
+//   0x40 REG_CAP_CTRL   (R/W): W:[0]start [2:1]src(0=ADC16K,1=CarrierIQ,2=TimingIQ)
+//                                [16:3]len_words(1..8192, 0=8192)
+//                              R:[0]busy [1]done [3:2]active_src [29:16]captured_words
+//   0x44 REG_CAP_ADDR   (R/W): [12:0]BRAM read pointer
+//   0x48 REG_CAP_DATA   (R)  : BRAM 32-bit word (auto-increments read pointer)
+//   0x4C REG_BER_MS     (R)  : BER run elapsed time in milliseconds
 // -----------------------------------------------------------------------------
 module pl_ctrl_axi_lite #(
-    parameter integer C_S_AXI_ADDR_WIDTH     = 4,
+    parameter integer C_S_AXI_ADDR_WIDTH     = 7,
     parameter integer C_S_AXI_DATA_WIDTH     = 32,
     parameter integer DEF_TX_EN              = 1,
     parameter integer DEF_RX_EN              = 1,
@@ -71,10 +82,41 @@ module pl_ctrl_axi_lite #(
     output wire [15:0]                     ctrl_tx_gain_q8,
     output wire [11:0]                     ctrl_sine_amp,
     output wire [23:0]                     ctrl_sine_phase_inc,
-    output wire [11:0]                     ctrl_dc_code
+    output wire [11:0]                     ctrl_dc_code,
+    // Telemetry & monitor control interface (s_axi_aclk domain)
+    input  wire [7:0]                      mon_rx_status,
+    input  wire                            mon_rx_lock,
+    input  wire                            mon_rx_sync,
+    input  wire [31:0]                     mon_freq_word,
+    input  wire [9:0]                      mon_adc_min,
+    input  wire [9:0]                      mon_adc_max,
+    input  wire [11:0]                     mon_adc_clip,
+    // BER engine control & readback
+    output reg                             mon_ber_start,
+    output reg                             mon_ber_stop,
+    output reg                             mon_ber_use_selftest,
+    output wire [47:0]                     mon_ber_target_bits,
+    input  wire                            mon_ber_running,
+    input  wire                            mon_ber_done,
+    input  wire [47:0]                     mon_ber_total_bits,
+    input  wire [31:0]                     mon_ber_err_bits,
+    input  wire [31:0]                     mon_ber_frame_cnt,
+    input  wire [15:0]                     mon_ber_loss_cnt,
+    input  wire [31:0]                     mon_ber_elapsed_ms,
+    // Snapshot capture control & BRAM readback
+    output reg                             mon_cap_start,
+    output reg  [1:0]                      mon_cap_src_sel,
+    output reg  [13:0]                     mon_cap_len_words,
+    input  wire                            mon_cap_busy,
+    input  wire                            mon_cap_done,
+    input  wire [1:0]                      mon_cap_active_src,
+    input  wire [13:0]                     mon_cap_captured_words,
+    output reg  [12:0]                     mon_bram_rd_addr,
+    input  wire [31:0]                     mon_bram_rd_data
 );
 
-localparam [15:0] MAGIC_ID = 16'h5150;
+localparam [15:0] MAGIC_ID   = 16'h5150;
+localparam [31:0] VERSION_ID = 32'h0002_0001;
 
 localparam [31:0] INIT_REG0 = {
     24'd0,
@@ -89,21 +131,28 @@ localparam [31:0] INIT_REG1 = {4'd0, DEF_SINE_AMP[11:0], DEF_TX_GAIN_Q8[15:0]};
 localparam [31:0] INIT_REG2 = {8'd0, DEF_SINE_PHASE_INC[23:0]};
 localparam [31:0] INIT_REG3 = {MAGIC_ID, 4'd0, DEF_DC_CODE[11:0]};
 
+// Default BER target: 1,000,000,000 bits (1e9)
+localparam [31:0] INIT_BER_TGT_LO = 32'd1000000000;
+localparam [15:0] INIT_BER_TGT_HI = 16'd0;
+
 reg [31:0] reg_ctrl0;
 reg [31:0] reg_amp;
 reg [31:0] reg_freq;
 reg [31:0] reg_dc;
+reg [31:0] reg_ber_tgt_lo;
+reg [15:0] reg_ber_tgt_hi;
+reg [15:0] ber_bits_hi_latch;
 
 // Write channel state (supports independent AW/W ordering)
 reg        aw_captured;
 reg        w_captured;
-reg [1:0]  aw_index;
+reg [4:0]  aw_index;
 reg [31:0] w_data_buf;
 reg [3:0]  w_strb_buf;
 
 // Read channel state (strictly asserts RVALID after AR handshake)
 reg        ar_pending;
-reg [1:0]  ar_index;
+reg [4:0]  ar_index;
 
 wire       wr_commit = aw_captured && w_captured && (!s_axi_bvalid || s_axi_bready);
 wire [5:0] unused_prot = {s_axi_awprot, s_axi_arprot};
@@ -122,36 +171,49 @@ endfunction
 
 always @(posedge s_axi_aclk or negedge s_axi_aresetn) begin
     if (!s_axi_aresetn) begin
-        reg_ctrl0     <= INIT_REG0;
-        reg_amp       <= INIT_REG1;
-        reg_freq      <= INIT_REG2;
-        reg_dc        <= INIT_REG3;
-        s_axi_awready <= 1'b0;
-        s_axi_wready  <= 1'b0;
-        s_axi_bvalid  <= 1'b0;
-        s_axi_bresp   <= 2'b00;
-        aw_captured   <= 1'b0;
-        w_captured    <= 1'b0;
-        aw_index      <= 2'd0;
-        w_data_buf    <= 32'd0;
-        w_strb_buf    <= 4'd0;
-        s_axi_arready <= 1'b0;
-        ar_pending    <= 1'b0;
-        ar_index      <= 2'd0;
-        s_axi_rvalid  <= 1'b0;
-        s_axi_rresp   <= 2'b00;
-        s_axi_rdata   <= 32'd0;
+        reg_ctrl0            <= INIT_REG0;
+        reg_amp              <= INIT_REG1;
+        reg_freq             <= INIT_REG2;
+        reg_dc               <= INIT_REG3;
+        reg_ber_tgt_lo       <= INIT_BER_TGT_LO;
+        reg_ber_tgt_hi       <= INIT_BER_TGT_HI;
+        ber_bits_hi_latch    <= 16'd0;
+        mon_ber_start        <= 1'b0;
+        mon_ber_stop         <= 1'b0;
+        mon_ber_use_selftest <= 1'b0;
+        mon_cap_start        <= 1'b0;
+        mon_cap_src_sel      <= 2'd0;
+        mon_cap_len_words    <= 14'd8192;
+        mon_bram_rd_addr     <= 13'd0;
+        s_axi_awready        <= 1'b0;
+        s_axi_wready         <= 1'b0;
+        s_axi_bvalid         <= 1'b0;
+        s_axi_bresp          <= 2'b00;
+        aw_captured          <= 1'b0;
+        w_captured           <= 1'b0;
+        aw_index             <= 5'd0;
+        w_data_buf           <= 32'd0;
+        w_strb_buf           <= 4'd0;
+        s_axi_arready        <= 1'b0;
+        ar_pending           <= 1'b0;
+        ar_index             <= 5'd0;
+        s_axi_rvalid         <= 1'b0;
+        s_axi_rresp          <= 2'b00;
+        s_axi_rdata          <= 32'd0;
     end else begin
-        // Default one-cycle ready pulses
+        // Default one-cycle pulses
         s_axi_awready <= 1'b0;
         s_axi_wready  <= 1'b0;
         s_axi_arready <= 1'b0;
+        mon_ber_start <= 1'b0;
+        mon_ber_stop  <= 1'b0;
+        mon_cap_start <= 1'b0;
 
         // Capture write address
         if (!aw_captured && s_axi_awvalid && !s_axi_awready) begin
             s_axi_awready <= 1'b1;
             aw_captured   <= 1'b1;
-            aw_index      <= s_axi_awaddr[3:2];
+            aw_index      <= s_axi_awaddr[6:2];
         end
 
         // Capture write data
@@ -170,12 +232,25 @@ always @(posedge s_axi_aclk or negedge s_axi_aresetn) begin
         // Commit write once both AW and W are latched
         if (wr_commit) begin
             case (aw_index)
-                2'd0: reg_ctrl0 <= apply_wstrb(reg_ctrl0, w_data_buf, w_strb_buf);
-                2'd1: reg_amp   <= apply_wstrb(reg_amp,   w_data_buf, w_strb_buf);
-                2'd2: reg_freq  <= apply_wstrb(reg_freq,  w_data_buf, w_strb_buf);
-                2'd3: reg_dc    <= {MAGIC_ID, 4'd0,
-                                    (w_strb_buf[1] ? w_data_buf[11:8] : reg_dc[11:8]),
-                                    (w_strb_buf[0] ? w_data_buf[7:0]  : reg_dc[7:0])};
+                5'h00: reg_ctrl0 <= apply_wstrb(reg_ctrl0, w_data_buf, w_strb_buf);
+                5'h01: reg_amp   <= apply_wstrb(reg_amp,   w_data_buf, w_strb_buf);
+                5'h02: reg_freq  <= apply_wstrb(reg_freq,  w_data_buf, w_strb_buf);
+                5'h03: reg_dc    <= {MAGIC_ID, 4'd0,
+                                     (w_strb_buf[1] ? w_data_buf[11:8] : reg_dc[11:8]),
+                                     (w_strb_buf[0] ? w_data_buf[7:0]  : reg_dc[7:0])};
+                5'h08: begin // 0x20 REG_BER_CTRL
+                    mon_ber_start        <= w_data_buf[0];
+                    mon_ber_stop         <= w_data_buf[1];
+                    mon_ber_use_selftest <= w_data_buf[2];
+                end
+                5'h09: reg_ber_tgt_lo <= apply_wstrb(reg_ber_tgt_lo, w_data_buf, w_strb_buf); // 0x24
+                5'h0A: reg_ber_tgt_hi <= w_data_buf[15:0];                                    // 0x28
+                5'h10: begin // 0x40 REG_CAP_CTRL
+                    mon_cap_start     <= w_data_buf[0];
+                    mon_cap_src_sel   <= w_data_buf[2:1];
+                    mon_cap_len_words <= w_data_buf[16:3];
+                end
+                5'h11: mon_bram_rd_addr <= w_data_buf[12:0]; // 0x44 REG_CAP_ADDR
                 default: ;
             endcase
             aw_captured  <= 1'b0;
@@ -191,17 +266,42 @@ always @(posedge s_axi_aclk or negedge s_axi_aresetn) begin
         if (!ar_pending && !s_axi_rvalid && s_axi_arvalid && !s_axi_arready) begin
             s_axi_arready <= 1'b1;
             ar_pending    <= 1'b1;
-            ar_index      <= s_axi_araddr[3:2];
+            ar_index      <= s_axi_araddr[6:2];
         end
         if (ar_pending && (!s_axi_rvalid || s_axi_rready)) begin
             ar_pending   <= 1'b0;
             s_axi_rvalid <= 1'b1;
             s_axi_rresp  <= 2'b00;
             case (ar_index)
-                2'd0: s_axi_rdata <= reg_ctrl0;
-                2'd1: s_axi_rdata <= reg_amp;
-                2'd2: s_axi_rdata <= reg_freq;
-                2'd3: s_axi_rdata <= {MAGIC_ID, 4'd0, reg_dc[11:0]};
+                5'h00: s_axi_rdata <= reg_ctrl0;
+                5'h01: s_axi_rdata <= reg_amp;
+                5'h02: s_axi_rdata <= reg_freq;
+                5'h03: s_axi_rdata <= {MAGIC_ID, 4'd0, reg_dc[11:0]};
+                5'h04: s_axi_rdata <= VERSION_ID; // 0x10
+                5'h05: s_axi_rdata <= {18'd0, mon_cap_done, mon_cap_busy,
+                                       mon_ber_done, mon_ber_running,
+                                       mon_rx_sync, mon_rx_lock, mon_rx_status}; // 0x14
+                5'h06: s_axi_rdata <= mon_freq_word; // 0x18
+                5'h07: s_axi_rdata <= {mon_adc_clip, mon_adc_max, mon_adc_min}; // 0x1C
+                5'h08: s_axi_rdata <= {29'd0, mon_ber_use_selftest, mon_ber_done, mon_ber_running}; // 0x20
+                5'h09: s_axi_rdata <= reg_ber_tgt_lo; // 0x24
+                5'h0A: s_axi_rdata <= {16'd0, reg_ber_tgt_hi}; // 0x28
+                5'h0B: begin // 0x2C REG_BER_BITS_LO (atomic latch of high 16 bits)
+                    s_axi_rdata       <= mon_ber_total_bits[31:0];
+                    ber_bits_hi_latch <= mon_ber_total_bits[47:32];
+                end
+                5'h0C: s_axi_rdata <= {16'd0, ber_bits_hi_latch}; // 0x30 REG_BER_BITS_HI
+                5'h0D: s_axi_rdata <= mon_ber_err_bits;           // 0x34
+                5'h0E: s_axi_rdata <= mon_ber_frame_cnt;          // 0x38
+                5'h0F: s_axi_rdata <= {16'd0, mon_ber_loss_cnt};  // 0x3C
+                5'h10: s_axi_rdata <= {2'd0, mon_cap_captured_words, 12'd0,
+                                       mon_cap_active_src, mon_cap_done, mon_cap_busy}; // 0x40
+                5'h11: s_axi_rdata <= {19'd0, mon_bram_rd_addr};  // 0x44
+                5'h12: begin // 0x48 REG_CAP_DATA (returns prefetched word, auto-inc addr)
+                    s_axi_rdata      <= mon_bram_rd_data;
+                    mon_bram_rd_addr <= mon_bram_rd_addr + 13'd1;
+                end
+                5'h13: s_axi_rdata <= mon_ber_elapsed_ms;         // 0x4C
                 default: s_axi_rdata <= 32'd0;
             endcase
         end
@@ -218,5 +318,6 @@ assign ctrl_tx_gain_q8     = reg_amp[15:0];
 assign ctrl_sine_amp       = reg_amp[27:16];
 assign ctrl_sine_phase_inc = reg_freq[23:0];
 assign ctrl_dc_code        = reg_dc[11:0];
+assign mon_ber_target_bits = {reg_ber_tgt_hi, reg_ber_tgt_lo};
 
 endmodule

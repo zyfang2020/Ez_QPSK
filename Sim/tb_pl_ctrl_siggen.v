@@ -7,7 +7,7 @@ reg rst_n = 1'b0;
 always #5 clk = ~clk; // 100 MHz
 
 // AXI4-Lite signals
-reg  [3:0]  awaddr  = 4'd0;
+reg  [6:0]  awaddr  = 7'd0;
 reg  [2:0]  awprot  = 3'd0;
 reg         awvalid = 1'b0;
 wire        awready;
@@ -18,7 +18,7 @@ wire        wready;
 wire [1:0]  bresp;
 wire        bvalid;
 reg         bready  = 1'b0;
-reg  [3:0]  araddr  = 4'd0;
+reg  [6:0]  araddr  = 7'd0;
 reg  [2:0]  arprot  = 3'd0;
 reg         arvalid = 1'b0;
 wire        arready;
@@ -69,7 +69,34 @@ pl_ctrl_axi_lite u_ctrl (
     .ctrl_tx_gain_q8     (ctrl_tx_gain_q8),
     .ctrl_sine_amp       (ctrl_sine_amp),
     .ctrl_sine_phase_inc (ctrl_sine_phase_inc),
-    .ctrl_dc_code        (ctrl_dc_code)
+    .ctrl_dc_code        (ctrl_dc_code),
+    .mon_rx_status       (8'd0),
+    .mon_rx_lock         (1'b0),
+    .mon_rx_sync         (1'b0),
+    .mon_freq_word       (32'd0),
+    .mon_adc_min         (10'd0),
+    .mon_adc_max         (10'd0),
+    .mon_adc_clip        (12'd0),
+    .mon_ber_start       (),
+    .mon_ber_stop        (),
+    .mon_ber_use_selftest(),
+    .mon_ber_target_bits (),
+    .mon_ber_running     (1'b0),
+    .mon_ber_done        (1'b0),
+    .mon_ber_total_bits  (48'd0),
+    .mon_ber_err_bits    (32'd0),
+    .mon_ber_frame_cnt   (32'd0),
+    .mon_ber_loss_cnt    (16'd0),
+    .mon_ber_elapsed_ms  (32'd0),
+    .mon_cap_start       (),
+    .mon_cap_src_sel     (),
+    .mon_cap_len_words   (),
+    .mon_cap_busy        (1'b0),
+    .mon_cap_done        (1'b0),
+    .mon_cap_active_src  (2'd0),
+    .mon_cap_captured_words(14'd0),
+    .mon_bram_rd_addr    (),
+    .mon_bram_rd_data    (32'd0)
 );
 
 // TX datapath under test (mirrors pl_comm_top TX mux + ad9762_driver)

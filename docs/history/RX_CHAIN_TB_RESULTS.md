@@ -1,5 +1,7 @@
 # RX_CHAIN_TASKS TB 验证与问题记录
 
+归档说明：以下记录 2026 年 9 月的验证、故障与实现证据。当前用法见 [仿真手册](../../Sim/README.md)。
+
 日期：2026-09-08。范围为 `RX_CHAIN_TASKS.md` 第 6 节及
 `RX_CHAIN_SPEC.md` 第 13、14 节。本轮保留当前 DSP RTL、环路参数、
 规范、PS/BD/DMA 和板级顶层，仅补充测试、运行入口和诊断。

@@ -77,6 +77,12 @@ module pl_comm_top #(
     output wire [36:0]               observe_carrier,
     output wire [31:0]               observe_frequency_word,
     output wire [7:0]                observe_rx_status,
+    // Un-gated monitor taps for on-chip web telemetry / BER / snapshot BRAM
+    output wire [ADC_DW-1:0]         mon_adc_sample,
+    output wire                      mon_adc_valid,
+    output wire [1:0]                mon_frame_sym,
+    output wire                      mon_frame_valid,
+    output wire                      mon_frame_start,
     // 输出到 AXI DMA S2MM 的 AXIS 口
     output wire [RX_DW-1:0]          m_axis_rx_tdata,
     output wire [((RX_DW+7)/8)-1:0]  m_axis_rx_tkeep,
@@ -308,7 +314,7 @@ ad9762_driver #(
 ad9215_capture #(
     .ADC_DW(ADC_DW),
     .OUT_DW(RX_DW),
-    .SAMPLE_NEGEDGE(1)
+    .SAMPLE_NEGEDGE(0)
 ) u_ad9215_capture (
     .clk_adc(clk_adc),
     .rst_n(rst_n_adc),
@@ -482,6 +488,12 @@ always @(posedge clk_adc or negedge rst_n_adc) begin
 end
 
 assign scope_rx_bit = scope_rx_bit_reg;
+
+assign mon_adc_sample  = cap_data[ADC_DW-1:0];
+assign mon_adc_valid   = cap_valid;
+assign mon_frame_sym   = frame_sym;
+assign mon_frame_valid = frame_valid;
+assign mon_frame_start = frame_start;
 
 // RX: ADC -> AXI 跨时钟域
 stream_async_fifo #(

@@ -1,27 +1,40 @@
 #!/usr/bin/env xsct
-# Write a complete SD card directory (default: artifacts/sd_multiboot/sd_card)
-# to a Micro-SD card inserted in a JTAG-connected AX7020 board, without needing
-# a USB card reader.
+# Write the boot files to a Micro-SD card inserted in a JTAG-connected AX7020.
 #
-# Usage:
-#   xsct scripts/write_sd_via_jtag.tcl
-#   xsct scripts/write_sd_via_jtag.tcl -force-mkfs
+# Linux boot package (artifacts/linux_sd/sd_card):
+#   xsct scripts/write_sd_via_jtag.tcl -linux -check-only
+#   xsct scripts/write_sd_via_jtag.tcl -linux
+#
+# Legacy multiboot (BOOT.BIN and bits/*.bit):
 #   xsct scripts/write_sd_via_jtag.tcl -sd-dir artifacts/sd_multiboot/sd_card
 
 set script_dir [file normalize [file dirname [info script]]]
 set repo_root  [file normalize [file join $script_dir ".."]]
 set sd_dir     [file join $repo_root "artifacts" "sd_multiboot" "sd_card"]
 set ps7_init   [file join $repo_root "Vitis_WS" "fsbl_sd_qspi" "sd_qspi_platform" "hw" "ps7_init.tcl"]
-set writer_elf [file join $repo_root "Vitis_WS" "fsbl_sd_qspi" "apps_build" "sd_writer.elf"]
+set apps_dir   [file join $repo_root "Vitis_WS" "fsbl_sd_qspi" "apps_build"]
+set writer_elf ""
 set force_mkfs 0
+set linux 0
+set check_only 0
+set custom_sd_dir 0
 
 for {set i 0} {$i < $argc} {incr i} {
     set arg [lindex $argv $i]
     switch -- $arg {
         -force-mkfs { set force_mkfs 1 }
+        -linux { set linux 1 }
+        -check-only { set check_only 1 }
         -sd-dir {
             incr i
+            if {$i >= $argc} { error "-sd-dir requires a path" }
             set sd_dir [file normalize [lindex $argv $i]]
+            set custom_sd_dir 1
+        }
+        -writer-elf {
+            incr i
+            if {$i >= $argc} { error "-writer-elf requires a path" }
+            set writer_elf [file normalize [lindex $argv $i]]
         }
         default {
             puts "ERROR: unknown argument: $arg"
@@ -30,10 +43,41 @@ for {set i 0} {$i < $argc} {incr i} {
     }
 }
 
+if {$check_only && $force_mkfs} { error "-check-only cannot be combined with -force-mkfs" }
+if {$linux && !$custom_sd_dir} {
+    set sd_dir [file join $repo_root "artifacts" "linux_sd" "sd_card"]
+}
+if {$writer_elf eq ""} {
+    set writer_elf [file join $apps_dir [expr {$linux ? "sd_writer_linux.elf" : "sd_writer.elf"}]]
+}
+
 foreach {label path} [list "SD source dir" $sd_dir "ps7_init.tcl" $ps7_init "sd_writer.elf" $writer_elf] {
     if {![file exists $path]} {
         puts "ERROR: $label not found: $path"
         exit 1
+    }
+}
+
+set file_pairs [list]
+if {$linux} {
+    foreach name {boot.scr uImage devicetree.dtb uramdisk.image.gz siggen_web.py cf_ddns BOOT.BIN} {
+        lappend file_pairs [list [file join $sd_dir $name] "0:/$name"]
+    }
+} else {
+    set root_boot [file join $sd_dir "BOOT.BIN"]
+    if {[file exists $root_boot]} {
+        lappend file_pairs [list $root_boot "0:/BOOT.BIN"]
+    }
+    foreach f [lsort [glob -nocomplain -directory [file join $sd_dir "bits"] "*.bit"]] {
+        lappend file_pairs [list $f "0:/bits/[file tail $f]"]
+    }
+}
+if {[llength $file_pairs] == 0} { error "No files found in $sd_dir" }
+set max_size [expr {($linux ? 32 : 16) * 1024 * 1024}]
+foreach pair $file_pairs {
+    set f [lindex $pair 0]
+    if {![file isfile $f] || [file size $f] == 0 || [file size $f] > $max_size} {
+        error "Missing, empty, or oversized SD image file: $f"
     }
 }
 
@@ -122,33 +166,22 @@ if {!$ready} {
 }
 puts "INFO: sd_writer is ready."
 
-set mount_flags [expr {$force_mkfs ? 3 : 1}]
-puts "INFO: mounting SD card (flags=$mount_flags: auto FAT32 mkfs if unformatted)..."
+set mount_flags [expr {$force_mkfs ? 2 : (!$linux && !$check_only)}]
+if {$linux} { set mount_flags [expr {$mount_flags | 4}] }
+puts "INFO: mounting SD card (flags=$mount_flags)..."
 mwr $MB_FLAGS $mount_flags
 mwr $MB_CMD 1
 wait_cmd_done "SD mount/format" 60000
-puts "INFO: SD card mounted as FAT32."
+puts "INFO: SD card mounted."
 
-puts "INFO: creating directory 0:/bits ..."
-write_cstr $MB_PATH "0:/bits"
-mwr $MB_CMD 2
-wait_cmd_done "mkdir 0:/bits" 10000
-
-# Build file list: BOOT.BIN + bits/*.bit
-set file_pairs [list]
-set root_boot [file join $sd_dir "BOOT.BIN"]
-if {[file exists $root_boot]} {
-    lappend file_pairs [list $root_boot "0:/BOOT.BIN"]
-}
-foreach f [lsort [glob -nocomplain -directory [file join $sd_dir "bits"] "*.bit"]] {
-    lappend file_pairs [list $f "0:/bits/[file tail $f]"]
+if {!$check_only && !$linux} {
+    puts "INFO: creating directory 0:/bits ..."
+    write_cstr $MB_PATH "0:/bits"
+    mwr $MB_CMD 2
+    wait_cmd_done "mkdir 0:/bits" 10000
 }
 
-if {[llength $file_pairs] == 0} {
-    puts "ERROR: no files found in $sd_dir"
-    exit 1
-}
-
+if {$check_only} { set file_pairs [list] }
 foreach pair $file_pairs {
     set local_file [lindex $pair 0]
     set sd_path    [lindex $pair 1]
@@ -166,4 +199,8 @@ puts "INFO: unmounting SD card safely..."
 mwr $MB_CMD 4
 wait_cmd_done "unmount" 10000
 
-puts "INFO: ALL FILES WRITTEN AND BYTE-FOR-BYTE VERIFIED ON SD CARD!"
+if {$check_only} {
+    puts "INFO: SD check completed without writing files."
+} else {
+    puts "INFO: ALL FILES WRITTEN AND BYTE-FOR-BYTE VERIFIED ON SD CARD!"
+}

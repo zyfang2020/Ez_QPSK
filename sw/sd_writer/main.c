@@ -19,12 +19,12 @@
 
 #define MAILBOX_ADDR        0x0FFFF000U
 #define DATA_BUF_ADDR       0x10000000U
-#define MAX_WRITE_BYTES     (16U * 1024U * 1024U)
+#define MAX_WRITE_BYTES     (32U * 1024U * 1024U)
 
 #define READY_MAGIC         0x53445752U /* "SDWR" */
 
 #define CMD_IDLE            0U
-#define CMD_MOUNT           1U /* flags: bit0=auto_mkfs, bit1=force_mkfs */
+#define CMD_MOUNT           1U /* flags: bit0=auto_mkfs, bit1=force_mkfs, bit2=require_fat32 */
 #define CMD_MKDIR           2U
 #define CMD_WRITE_VERIFY    3U
 #define CMD_UNMOUNT         4U
@@ -118,6 +118,12 @@ static void handle_mount(sd_mailbox_t *mb)
         return;
     }
 
+    if ((mb->flags & 4U) != 0U && g_fatfs.fs_type != FS_FAT32) {
+        mb->status = STATUS_ERR_MOUNT;
+        mb->detail_err = 0x100U | (u32)g_fatfs.fs_type;
+        return;
+    }
+
     mb->status = STATUS_OK;
     mb->detail_err = 0U;
 }
@@ -180,8 +186,12 @@ static void handle_write_verify(sd_mailbox_t *mb)
         }
         offset += chunk;
     }
-    f_sync(&fil);
-    f_close(&fil);
+    res = f_close(&fil);
+    if (res != FR_OK) {
+        mb->status = STATUS_ERR_WRITE;
+        mb->detail_err = (u32)res;
+        return;
+    }
 
     /* Full byte-for-byte readback verify + CRC32 */
     res = f_open(&fil, path, FA_READ);
